@@ -296,7 +296,8 @@ fn gone(pid: u32, all_read: &Receiver<()>, errors: &Mutex<Vec<u8>>, events: &Eve
         && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
     {}
     let _ = all_read.recv_timeout(Duration::from_millis(500));
-    if let Some(events) = events.lock().expect("events").take() {
+    let events = events.lock().expect("events").take();
+    if let Some(events) = events {
         let said = String::from_utf8_lossy(&errors.lock().expect("errors")).trim().to_string();
         let _ = events.send(Event::Gone(said));
     }
@@ -499,6 +500,7 @@ wait"#;
         let pids = its_commands(&session, &events);
         session.child.kill().unwrap();
         session.child.wait().unwrap();
+        #[expect(clippy::mem_forget, reason = "as after a crash: nothing is dropped")]
         std::mem::forget(session);
         let kept = dir.path().join("agents");
         // The number of a process that is gone, now somebody else's.

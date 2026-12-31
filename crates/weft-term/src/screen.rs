@@ -1,12 +1,8 @@
-//! A screen as escape codes: the whole of it for a fresh terminal, or the
-//! change from one a terminal already shows.
+//! A screen as escape codes, for a fresh terminal.
 //!
 //! Only the visible screen is written. The normal screen behind the
 //! alternate one is the emulator's own and cannot be read, so a terminal
 //! that starts while the alternate screen is on has a blank one behind it.
-//!
-//! Each row is written whole: a changed row is erased and redrawn, so a
-//! difference never depends on what the other terminal had in that row.
 
 use std::fmt::Write;
 
@@ -54,8 +50,7 @@ const DRAWN: Flags = Flags::BOLD
     .union(Flags::WIDE_CHAR)
     .union(Flags::WIDE_CHAR_SPACER);
 
-/// What a cell shows, for comparing two screens.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a cell shows.
 struct Shown {
     c: char,
     marks: Vec<char>,
@@ -85,39 +80,6 @@ impl Shown {
     }
 }
 
-/// A screen as `diff` compares it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Snapshot {
-    size: (usize, usize),
-    alt: bool,
-    rows: Vec<Vec<Shown>>,
-    cursor: (i32, usize),
-    modes: TermMode,
-    pen: Pen,
-}
-
-impl Snapshot {
-    /// `(rows, cols)` of the screen it holds.
-    pub fn size(&self) -> (u16, u16) {
-        (self.size.0 as u16, self.size.1 as u16)
-    }
-
-    pub(crate) fn of<T>(term: &Term<T>) -> Snapshot {
-        let grid = term.grid();
-        let point = grid.cursor.point;
-        Snapshot {
-            size: (grid.screen_lines(), grid.columns()),
-            alt: term.mode().contains(TermMode::ALT_SCREEN),
-            rows: (0..grid.screen_lines() as i32)
-                .map(|i| grid[Line(i)][..].iter().map(Shown::of).collect())
-                .collect(),
-            cursor: (point.line.0, point.column.0),
-            modes: *term.mode() & CARRIED,
-            pen: Pen::of(&grid.cursor.template),
-        }
-    }
-}
-
 pub(crate) fn formatted<T>(term: &Term<T>, history: usize) -> Vec<u8> {
     let grid = term.grid();
     let alt = term.mode().contains(TermMode::ALT_SCREEN);
@@ -134,40 +96,15 @@ pub(crate) fn formatted<T>(term: &Term<T>, history: usize) -> Vec<u8> {
         }
         write_row(&mut out, &grid[Line(i)]);
     }
-    let now = Snapshot::of(term);
-    write_cursor(&mut out, now.cursor);
-    write_modes(&mut out, TermMode::SHOW_CURSOR, now.modes);
-    if now.modes.contains(TermMode::APP_KEYPAD) {
+    let at = grid.cursor.point;
+    let _ = write!(out, "\x1b[{};{}H", at.line.0.max(0) + 1, at.column.0 + 1);
+    let modes = *term.mode() & CARRIED;
+    write_modes(&mut out, TermMode::SHOW_CURSOR, modes);
+    if modes.contains(TermMode::APP_KEYPAD) {
         out.push_str("\x1b=");
     }
-    now.pen.write(&mut out);
+    Pen::of(&grid.cursor.template).write(&mut out);
     out.into_bytes()
-}
-
-pub(crate) fn diff<T>(term: &Term<T>, last: &Snapshot) -> Option<Vec<u8>> {
-    let now = Snapshot::of(term);
-    if now.size != last.size || now.alt != last.alt {
-        return None;
-    }
-    let grid = term.grid();
-    let mut out = String::new();
-    for (i, (row, was)) in now.rows.iter().zip(&last.rows).enumerate() {
-        if row != was {
-            let _ = write!(out, "\x1b[{};1H\x1b[m\x1b[2K", i + 1);
-            write_row(&mut out, &grid[Line(i as i32)]);
-        }
-    }
-    if !out.is_empty() || now.cursor != last.cursor {
-        write_cursor(&mut out, now.cursor);
-    }
-    write_modes(&mut out, last.modes, now.modes);
-    if now.modes.contains(TermMode::APP_KEYPAD) != last.modes.contains(TermMode::APP_KEYPAD) {
-        out.push_str(if now.modes.contains(TermMode::APP_KEYPAD) { "\x1b=" } else { "\x1b>" });
-    }
-    if !out.is_empty() || now.pen != last.pen {
-        now.pen.write(&mut out);
-    }
-    Some(out.into_bytes())
 }
 
 /// One row: its cells up to the last that shows anything, then the style
@@ -194,10 +131,6 @@ fn write_row(out: &mut String, row: &Row<Cell>) {
 }
 
 const WIDE: Flags = Flags::WIDE_CHAR.union(Flags::WIDE_CHAR_SPACER);
-
-fn write_cursor(out: &mut String, (line, column): (i32, usize)) {
-    let _ = write!(out, "\x1b[{};{}H", line.max(0) + 1, column + 1);
-}
 
 fn write_modes(out: &mut String, was: TermMode, now: TermMode) {
     for (mode, number) in MODE_NUMBERS {

@@ -7,6 +7,8 @@
 //! machine admits a device. Nothing here types what the person did not ask
 //! for, or runs a harness.
 
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 pub mod account;
 pub mod agents;
 pub mod conversation;

@@ -80,7 +80,8 @@ fn run(h: &Harness, folder: &str, mark: &str, resume: Option<String>) {
         }
     });
     let answer = |session: &Session, answer: Answer| {
-        if let Some(ask) = asks.lock().expect("asks").pop_front() {
+        let ask = asks.lock().expect("asks").pop_front();
+        if let Some(ask) = ask {
             session.answer(&ask, &answer);
         }
     };

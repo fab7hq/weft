@@ -23,7 +23,7 @@ pub struct Judge {
 pub struct Record {
     pub eval_id: String,
     pub judges: Vec<Judge>,
-    /// The checks RingFrame ran on the work (`cargo test`), and how each went.
+    /// The checks an earlier RingFrame ran on the work (`cargo test`), and how each went.
     #[serde(default)]
     pub checks: Vec<Ran>,
     /// What it leaves for the person, item by item.
@@ -74,17 +74,6 @@ impl Record {
             .collect();
         Some(Record { view: EvalView::of_record(&eval_id, v), eval_id, judges, checks })
     }
-
-    /// The hosts that read it, in order, without repeats.
-    pub fn judged_by(&self) -> Vec<String> {
-        let mut hosts: Vec<String> = Vec::new();
-        for j in &self.judges {
-            if !hosts.contains(&j.host) {
-                hosts.push(j.host.clone());
-            }
-        }
-        hosts
-    }
 }
 
 #[cfg(test)]
@@ -100,17 +89,9 @@ mod tests {
     fn a_record_names_its_readers_its_checks_and_what_it_leaves_to_look_at() {
         let r = Record::parse(&fixture()).unwrap();
         assert_eq!(r.eval_id, "evl_v4");
-        assert_eq!(r.judged_by(), ["claude"]);
         assert_eq!(r.judges.len(), 2, "the reader and the question reader");
         assert_eq!(r.checks, [Ran { command: "npm test".into(), outcome: "succeeded".into() }]);
         assert_eq!(r.view.headline(), "5 things to look at · 4 settled");
-    }
-
-    #[test]
-    fn readers_from_different_hosts_are_all_named() {
-        let mut v = fixture();
-        v["readers"][1]["host"] = json!("codex");
-        assert_eq!(Record::parse(&v).unwrap().judged_by(), ["claude", "codex"]);
     }
 
     #[test]

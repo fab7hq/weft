@@ -3,7 +3,7 @@
 //! Nothing it does waits on the network.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -25,6 +25,13 @@ use crate::tunnel::{self, Tunnel, TunnelEvent};
 use crate::view::View;
 
 mod protocol;
+
+mod conns;
+mod projects;
+mod pushes;
+mod way;
+
+use way::*;
 
 /// The remote protocol's version.
 pub const VERSION: u64 = 3;
@@ -65,7 +72,8 @@ pub enum Wake {
     Socket(Socket),
     /// What the tunnel of this number did.
     Tunnel(u32, TunnelEvent),
-    SignIn(SignIn),
+    /// Of the sign-in with this number: an older one says nothing any more.
+    SignIn(u64, SignIn),
     Tick,
     /// A push service said a device's subscription is gone.
     PushGone(crate::push::Gone),
@@ -100,9 +108,10 @@ impl From<Socket> for Wake {
 }
 
 /// One WebSocket.
-#[derive(Default)]
 struct Conn {
     outbox: Outbox,
+    /// When it opened.
+    since: Instant,
     /// The device it is, once it said hello with its token.
     device: Option<String>,
     /// What it last said it shows: in the foreground, and which agent.
@@ -272,6 +281,8 @@ struct Remote {
     /// the address (remote.md §11a).
     recovery: Recovery,
     cancel: Arc<AtomicBool>,
+    /// The number of the sign-in that counts.
+    sign_ins: u64,
     tunnel: Option<Running>,
     /// The tunnel beside it while its address has no name yet.
     second: Option<Running>,
@@ -313,38 +324,6 @@ struct Running {
     tunnel: Tunnel,
     /// The file its program's pid is kept in.
     kept: &'static str,
-}
-
-/// Where the pids of the two tunnels that may run are kept.
-const KEPT: [&str; 2] = ["tunnel.pid", "tunnel-2.pid"];
-
-/// Where the tunnel stands: ready to start, with no adapter chosen, or with
-/// the chosen adapter's program missing (remote.md §7, §7a).
-enum Ready {
-    Start(Tool, PathBuf),
-    Choose(Vec<Tool>),
-    Missing(Tool),
-}
-
-/// The chosen tunnel, if its program is where `[remote] program` says or on
-/// `PATH`.
-fn chosen_tunnel(weft: &std::path::Path) -> Ready {
-    let config = std::fs::read_to_string(weft.join("config.toml")).unwrap_or_default();
-    let config = weft_core::config::read(&config, &Default::default());
-    let chosen = config.remote().tunnel.as_deref().and_then(|id| Tool::tunnel(weft, id));
-    let Some(tool) = chosen else { return Ready::Choose(Tool::tunnels(weft)) };
-    match tunnel::find(config.remote().program.as_deref(), &tool.program) {
-        Some(program) => Ready::Start(tool, program),
-        None => Ready::Missing(tool),
-    }
-}
-
-/// The tunnel adapters to choose from, as the Remote view lists them.
-fn tunnel_list(tools: &[Tool]) -> Vec<Value> {
-    tools
-        .iter()
-        .map(|t| json!({"id": t.id, "title": t.title, "note": t.note, "guide": t.guide}))
-        .collect()
 }
 
 /// Run until told to stop, or the daemon goes.
@@ -393,6 +372,7 @@ impl Remote {
             told_tree: Value::Null,
             recovery: Recovery::new(Instant::now(), SystemTime::now()),
             cancel: Arc::default(),
+            sign_ins: 0,
             tunnel: None,
             second: None,
             tunnels: 0,
@@ -443,8 +423,10 @@ impl Remote {
                     }
                     true
                 }
-                Wake::SignIn(s) => {
-                    self.signed_in(s);
+                Wake::SignIn(number, step) => {
+                    if number == self.sign_ins {
+                        self.signed_in(step);
+                    }
                     true
                 }
                 Wake::Tick => {
@@ -494,266 +476,9 @@ impl Remote {
 
     // --- the daemon ------------------------------------------------------
 
-    /// Open every project `projects.json` lists that is not open yet.
-    fn open_projects(&mut self) {
-        let open: Vec<PathBuf> =
-            self.projects.iter().flatten().map(|o| o.client.path.clone()).collect();
-        for path in daemon::projects(&self.settings.weft.join("projects.json")) {
-            if open.contains(&path) {
-                continue;
-            }
-            let at = self.projects.len();
-            if let Ok(client) =
-                daemon::Project::open(&self.settings.socket, &path, at, self.tx.clone())
-            {
-                let agents = agents::Project::opened(&path, &client.opened);
-                if let Some(v) = client.opened["update"].as_str() {
-                    self.update = Some(v.to_string());
-                }
-                let listed: Vec<Value> =
-                    client.opened["pendings"].as_array().cloned().unwrap_or_default();
-                let jobs = crate::jobs::Jobs::of(&client.opened["jobs"], Instant::now());
-                let open = Open { client, agents, jobs };
-                if !open.jobs.all().is_empty() {
-                    self.to_devices(&open.jobs_message());
-                }
-                self.to_devices(&open.weaves_message());
-                self.projects.push(Some(open));
-                self.look_for_starts(at);
-                for p in listed.iter().filter_map(weft_proto::pending_of) {
-                    self.pending_added(at, p);
-                }
-                self.tell_agents();
-            }
-        }
-    }
-
-    /// Whether to go on.
-    fn daemon(&mut self, heard: Heard) -> bool {
-        match heard {
-            Heard::Gone(CONTROL) => return false,
-            Heard::Gone(at) => {
-                if let Some(slot) = self.projects.get_mut(at) {
-                    // Nothing goes on in a project that has gone.
-                    if let Some(open) = slot.take()
-                        && !open.jobs.all().is_empty()
-                    {
-                        let gone = json!({"type": "jobs", "project": open.agents.name, "jobs": []});
-                        self.to_devices(&gone);
-                    }
-                }
-                let lost: Vec<_> = self.calls.keys().filter(|(p, _)| *p == at).copied().collect();
-                for key in lost {
-                    let asked = self.calls.remove(&key).expect("a call");
-                    self.error(asked.conn, &asked.req, "gone", "the project closed");
-                }
-                self.pendings.retain(|_, (p, _)| *p != at);
-                self.tell_agents();
-            }
-            Heard::Event(CONTROL, Event::RemoteAct { act }) => return self.act(&act),
-            Heard::Event(CONTROL, Event::Setup { view }) => self.control_setup = view.clone(),
-            // Every link is told of the machine's settings; its own tells
-            // the devices, once.
-            Heard::Event(CONTROL, Event::Config { config }) => {
-                self.to_devices(&json!({"type": "settings", "settings": config}));
-            }
-            Heard::Event(_, Event::Config { .. }) => {}
-            Heard::Event(CONTROL, Event::Notices { away }) => {
-                self.away_notices = json!(away);
-                self.to_devices(&json!({"type": "notices", "away": self.away_notices}));
-            }
-            Heard::Event(_, Event::Notices { .. }) => {}
-            Heard::Event(CONTROL, Event::Voice { view }) => {
-                self.voice = json!(view);
-                self.to_devices(&json!({"type": "voice", "voice": self.voice}));
-            }
-            Heard::Event(_, Event::Voice { .. }) => {}
-            Heard::Event(_, Event::Heard { listening, text, open, done, fault }) => {
-                self.heard(listening, text, open, done, fault);
-            }
-            Heard::Event(_, Event::Update { version }) => {
-                if version != self.update {
-                    self.update = version;
-                    let update = self.update_json();
-                    self.to_devices(&json!({"type": "update", "update": update}));
-                }
-            }
-            Heard::Event(_, Event::Presence { .. }) => self.last_presence = Some(Instant::now()),
-            Heard::Event(CONTROL, _) => {}
-            Heard::Answer(at, id, answer) => self.answered(at, id, answer),
-            Heard::Event(at, Event::Session { state }) => {
-                let open = self.projects.get_mut(at).and_then(Option::as_mut);
-                if let Some(told) = open.and_then(|o| o.agents.session_heard(&state)) {
-                    self.to_devices(&told);
-                    self.tell_agents();
-                }
-            }
-            Heard::Event(at, pending @ Event::Pending { .. }) => self.pending_added(at, pending),
-            Heard::Event(at, Event::Progress { job }) => self.progress(at, job),
-            Heard::Event(at, Event::Weave { state }) => {
-                if let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) {
-                    let name = state["weave"].as_str().unwrap_or_default().to_string();
-                    let gone = state.clone();
-                    open.agents.heard(&Event::Weave { state });
-                    let view = open.agents.weave(&name).unwrap_or(gone);
-                    let told = open.weave_message(&view);
-                    self.to_devices(&told);
-                }
-            }
-            Heard::Event(_, Event::Resolved { id, yes }) => {
-                if self.pendings.remove(&id).is_some() {
-                    self.to_devices(&json!({"type": "resolved", "id": id, "yes": yes}));
-                }
-            }
-            Heard::Event(at, event) => {
-                if matches!(event, Event::Readiness { .. }) {
-                    self.look_for_starts(at);
-                }
-                let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) else {
-                    return true;
-                };
-                // What the record says of a session, or of a team's work, is
-                // told with it.
-                let now = |open: &Open| {
-                    let teams = open.agents.weaves();
-                    let teams = teams.iter().map(|w| open.weave_message(w));
-                    open.agents.sessions_now().into_iter().chain(teams).collect::<Vec<_>>()
-                };
-                let before = now(open);
-                let changed = open.agents.heard(&event);
-                let mut told = now(open);
-                told.retain(|s| !before.contains(s));
-                for session in &told {
-                    self.to_devices(session);
-                }
-                if changed {
-                    self.tell_agents();
-                }
-            }
-        }
-        true
-    }
-
     /// The machine's `update` (remote.md §6): null, or `{version}`.
     fn update_json(&self) -> Value {
         self.update.as_ref().map_or(Value::Null, |v| json!({"version": v}))
-    }
-
-    fn agents_message(&self) -> Value {
-        let open: Vec<&agents::Project> =
-            self.projects.iter().flatten().map(|o| &o.agents).collect();
-        let rows: Vec<Value> = open.iter().flat_map(|p| p.rows()).collect();
-        json!({"type": "agents", "agents": rows})
-    }
-
-    /// Ask the daemon what this project can start: once it opens, and when a
-    /// harness's readiness changes.
-    fn look_for_starts(&mut self, at: usize) {
-        if let Some(id) = self.call(at, Call::Available) {
-            self.calls
-                .insert((at, id), Asked { conn: 0, req: Value::Null, carries: Carries::Starts });
-        }
-    }
-
-    /// What the person can start, across every open project.
-    fn harnesses(&self) -> Vec<Value> {
-        self.projects.iter().flatten().flat_map(|o| o.agents.harnesses()).collect()
-    }
-
-    /// Every open project's rows of the tree (remote.md §6).
-    fn tree(&self) -> Value {
-        self.projects.iter().flatten().map(|o| o.agents.tree()).collect()
-    }
-
-    fn tell_agents(&mut self) {
-        let message = self.agents_message();
-        self.to_devices(&message);
-        let tree = self.tree();
-        if tree != self.told_tree {
-            self.to_devices(&json!({"type": "tree", "tree": tree}));
-            self.told_tree = tree;
-        }
-        let turns: Vec<(String, &str)> =
-            self.projects.iter().flatten().flat_map(|o| o.agents.turns()).collect();
-        self.rules.turns(&turns);
-        self.push_due();
-    }
-
-    /// Send what is due (remote.md §10): to every device with pushes on.
-    fn push_due(&mut self) {
-        let away = self.away();
-        let in_front: HashSet<String> = self
-            .conns
-            .values()
-            .filter_map(|c| match &c.seen {
-                Some((true, Some(agent))) => Some(agent.clone()),
-                _ => None,
-            })
-            .collect();
-        let count = self.rules.count();
-        for agent in self.rules.due(away, &in_front) {
-            let Some((at, pane)) = self.find(&agent) else { continue };
-            let Some(open) = self.projects[at].as_ref() else { continue };
-            let (_, title) = open.agents.harness(pane).unwrap_or_default();
-            let payload = crate::push::payload(&agent, title, &open.agents.name, count);
-            self.push_to_devices(&agent, &payload);
-        }
-        self.push_finished(away, count);
-        self.push_weaves(away, count);
-    }
-
-    /// Each weave's staged step and ready item, once: pushed while the person
-    /// is away, and let go while they are here.
-    fn push_weaves(&mut self, away: bool, count: usize) {
-        let due: Vec<(String, Value)> = self
-            .projects
-            .iter_mut()
-            .flatten()
-            .flat_map(|open| open.agents.weave_pushes(count))
-            .collect();
-        if away {
-            for (tag, payload) in due {
-                self.push_to_devices(&tag, &payload);
-            }
-        }
-    }
-
-    /// Each Eval that closed since, once: pushed while the person is away,
-    /// and let go while they are here.
-    fn push_finished(&mut self, away: bool, count: usize) {
-        let mut due = Vec::new();
-        for open in self.projects.iter_mut().flatten() {
-            for done in open.agents.finished() {
-                due.push((
-                    done.eval.clone(),
-                    crate::push::eval_payload(&done, &open.agents.name, count),
-                ));
-            }
-        }
-        if away {
-            for (eval, payload) in due {
-                self.push_to_devices(&eval, &payload);
-            }
-        }
-    }
-
-    /// One push to every device with pushes on.
-    fn push_to_devices(&self, topic: &str, payload: &Value) {
-        for d in self.devices.list.iter() {
-            if let Some(subscription) = &d.push {
-                let _ = self.pusher.send(crate::push::Job {
-                    device: d.id.clone(),
-                    subscription: subscription.clone(),
-                    topic: topic.to_string(),
-                    payload: payload.clone(),
-                });
-            }
-        }
-    }
-
-    /// Nobody has typed on the Mac for a while (remote.md §9, §10).
-    fn away(&self) -> bool {
-        self.last_presence.is_none_or(|t| t.elapsed() >= crate::push::AWAY)
     }
 
     /// Publish the view to the desktop app when it changed.
@@ -781,7 +506,10 @@ impl Remote {
                     let _ = self.devices.save();
                 }
                 self.links.forget(&device);
-                for conn in self.conns.values().filter(|c| c.device.as_deref() == Some(&device)) {
+                let its = |c: &&mut Conn| c.device.as_deref() == Some(&device);
+                for conn in self.conns.values_mut().filter(its) {
+                    // What it sent and nobody has read yet is a stranger's.
+                    conn.device = None;
                     conn.outbox.close();
                 }
             }
@@ -795,7 +523,14 @@ impl Remote {
                     act["tunnel"].as_str().and_then(|id| Tool::tunnel(&self.settings.weft, id))
                 {
                     let config = self.settings.weft.join("config.toml");
-                    let text = std::fs::read_to_string(&config).unwrap_or_default();
+                    // One that is there and cannot be read is not written over.
+                    let text = match std::fs::read_to_string(&config) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            eprintln!("weft remote: {} cannot be read: {e}", config.display());
+                            return true;
+                        }
+                        read => read.unwrap_or_default(),
+                    };
                     let before =
                         weft_core::config::read(&text, &Default::default()).remote().tunnel.clone();
                     let mut set = weft_core::config::set_tunnel(&text, &tool.id);
@@ -829,6 +564,7 @@ impl Remote {
             }
             Some("cancel") => {
                 self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.sign_ins += 1;
                 self.view.signing_in = None;
             }
             Some("sign_in") if self.machine.is_none() && self.view.signing_in.is_none() => {
@@ -840,246 +576,6 @@ impl Remote {
     }
 
     // --- the account -----------------------------------------------------
-
-    fn sign_in(&mut self) {
-        self.cancel = Arc::default();
-        self.view.failed = None;
-        let (cancel, tx) = (self.cancel.clone(), self.tx.clone());
-        let account = self.settings.account.clone();
-        // Named as Settings names it now; the daemon said the system's own
-        // name when this connected.
-        let system = self.control.opened["system_name"].as_str();
-        let name = store::machine_name(&self.settings.weft, system);
-        std::thread::spawn(move || {
-            account.sign_in(&name, &cancel, |step| {
-                let _ = tx.send(Wake::SignIn(step));
-            });
-        });
-    }
-
-    fn signed_in(&mut self, step: SignIn) {
-        match step {
-            SignIn::Code { code, url } => self.view.signing_in = Some((code, url)),
-            SignIn::Joined(machine) => {
-                self.view.signing_in = None;
-                self.view.login = Some(machine.login.clone());
-                let _ = machine.save(&self.dir);
-                self.machine = Some(machine);
-                self.report();
-            }
-            SignIn::Failed(why) => {
-                self.view.signing_in = None;
-                self.view.failed = (why != "cancelled").then_some(why);
-            }
-        }
-    }
-
-    /// Where the tunnel stands, again: start it if it can be, else say what
-    /// is missing; sign in once it is up and this machine has not joined.
-    fn look(&mut self) {
-        self.view.choose = None;
-        self.view.chosen = None;
-        self.view.missing = None;
-        self.view.tunnel_why = None;
-        self.view.can_change_tunnel = Tool::tunnels(&self.settings.weft).len() > 1;
-        match chosen_tunnel(&self.settings.weft) {
-            Ready::Start(tool, program) => {
-                self.view.note = tool.note.clone();
-                self.view.tunnel_title = Some(tool.title.clone());
-                self.recovery.may_open_second = tool.new_address;
-                // A tunnel a killed weft remote left running is stopped first.
-                for kept in KEPT {
-                    tunnel::stop_left(&self.dir.join(kept), &program);
-                }
-                self.tunnel = Some(self.start_tunnel(&tool, program, KEPT[0]));
-                self.adapter = Some(tool);
-                if self.machine.is_none() && self.view.signing_in.is_none() {
-                    self.sign_in();
-                }
-            }
-            Ready::Choose(tools) => self.view.choose = Some(tunnel_list(&tools)),
-            Ready::Missing(tool) => {
-                self.view.missing = Some(json!({"id": tool.id, "title": tool.title,
-                                                "program": tool.program, "guide": tool.guide}));
-                self.adapter = Some(tool);
-            }
-        }
-    }
-
-    /// Start this adapter's tunnel to here; its events go to the loop.
-    fn start_tunnel(&mut self, tool: &Tool, program: PathBuf, kept: &'static str) -> Running {
-        self.tunnels += 1;
-        let (number, tx) = (self.tunnels, self.tx.clone());
-        let tunnel = Tunnel::new(program, tool.run.clone(), tool.address.clone())
-            .keeping_pid(self.dir.join(kept));
-        let events = tunnel.start(self.port);
-        std::thread::spawn(move || {
-            while let Ok(e) = events.recv() {
-                if tx.send(Wake::Tunnel(number, e)).is_err() {
-                    return;
-                }
-            }
-        });
-        Running { number, tunnel, kept }
-    }
-
-    /// The second tunnel is not shown until it takes the first's place.
-    fn second(&mut self, event: TunnelEvent) {
-        let address = match event {
-            TunnelEvent::Address(address) => Some(address),
-            TunnelEvent::Ended(_) => None,
-            TunnelEvent::Said(_) => return,
-        };
-        self.recovery.second_is(Instant::now(), address);
-        self.recover();
-    }
-
-    fn tunnel(&mut self, event: TunnelEvent) {
-        match event {
-            TunnelEvent::Address(address) => {
-                self.view.tunnel_why = None;
-                self.view.answers &= self.view.address.as_ref() == Some(&address);
-                self.view.address = Some(address);
-                self.view.up = true;
-                // A new name is looked at once it is known everywhere.
-                self.recovery.health.new_name(Instant::now());
-                self.report();
-            }
-            TunnelEvent::Ended(why) => {
-                self.view.up = false;
-                self.view.tunnel_why.get_or_insert(why);
-            }
-            TunnelEvent::Said(line) if !self.view.up => self.view.tunnel_why = Some(line),
-            TunnelEvent::Said(_) => {}
-        }
-    }
-
-    /// Tell the service the address when it does not have it, off the loop;
-    /// one that did not arrive is tried again.
-    fn report(&mut self) {
-        let address = self.view.address.clone().filter(|_| self.view.up);
-        let joined = self.machine.is_some();
-        let act = self.recovery.report(Instant::now(), address.as_deref(), joined);
-        self.perform(act.into_iter().collect());
-    }
-
-    /// Ask the recovery rules what is due now, and do it.
-    fn recover(&mut self) {
-        let address = self.view.address.clone().filter(|_| self.view.up);
-        let acts = self.recovery.tick(
-            Instant::now(),
-            SystemTime::now(),
-            address.as_deref(),
-            self.tunnel.is_some(),
-            self.machine.is_some(),
-        );
-        self.perform(acts);
-        let health = &self.recovery.health;
-        if self.view.up && health.published(Instant::now()) {
-            self.view.late = None;
-        } else if self.view.up && self.view.late.is_none() && health.late(Instant::now()) {
-            self.view.late = Some(crate::agents::now());
-        }
-    }
-
-    /// Do what the recovery rules say.
-    fn perform(&mut self, acts: Vec<Act>) {
-        for act in acts {
-            let (account, tx, names) =
-                (self.settings.account.clone(), self.tx.clone(), self.settings.names);
-            match act {
-                Act::LookAtTunnel(address) => {
-                    std::thread::spawn(move || {
-                        let seen = account.probe(&address);
-                        let _ = tx.send(Wake::Probed(address, seen));
-                    });
-                }
-                Act::LookUpName(address) => {
-                    std::thread::spawn(move || {
-                        let lookup = names(&address);
-                        let _ = tx.send(Wake::Named(address, lookup));
-                    });
-                }
-                Act::LookAtNetwork => {
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Wake::Network(account.online()));
-                    });
-                }
-                Act::Report(address) => {
-                    let Some(machine) = self.machine.clone() else { continue };
-                    std::thread::spawn(move || {
-                        let said = account.report(&machine, &address);
-                        let _ = tx.send(Wake::Reported(address, said));
-                    });
-                }
-                Act::PokeTunnel => {
-                    for t in self.tunnel.iter().chain(&self.second) {
-                        t.tunnel.back();
-                    }
-                }
-                Act::Recycle => {
-                    self.view.up = false;
-                    if let Some(t) = &self.tunnel {
-                        t.tunnel.recycle();
-                    }
-                }
-                Act::RecycleSecond => {
-                    if let Some(t) = &self.second {
-                        t.tunnel.recycle();
-                    }
-                }
-                Act::CloseSecond => self.second = None,
-                Act::OpenSecond => {
-                    let first = self.tunnel.as_ref().map(|t| t.kept);
-                    let kept = KEPT.into_iter().find(|k| Some(*k) != first).expect("two");
-                    if let Ready::Start(tool, program) = chosen_tunnel(&self.settings.weft) {
-                        self.second = Some(self.start_tunnel(&tool, program, kept));
-                    }
-                }
-                Act::TakeSecond(address) => {
-                    self.tunnel = self.second.take();
-                    self.view.address = Some(address);
-                    (self.view.up, self.view.answers) = (true, false);
-                    self.view.tunnel_why = None;
-                    self.report();
-                }
-            }
-        }
-    }
-
-    fn reported(&mut self, address: &str, said: Result<Report, String>) {
-        match said {
-            Ok(Report::Taken) => self.recovery.reported.taken(address, Instant::now()),
-            Ok(Report::NotOnAnAccount) => self.left(),
-            Err(_) => self.recovery.reported.failed(Instant::now()),
-        }
-    }
-
-    fn probed(&mut self, address: &str, probe: Probe) {
-        let now = Instant::now();
-        if self.view.address.as_deref() != Some(address) {
-            return self.recovery.health.lost(now);
-        }
-        let answers = matches!(probe, Probe::Up);
-        if self.view.answers != answers {
-            self.view.answers = answers;
-            self.publish();
-        }
-        let acts = self.recovery.seen(now, probe);
-        self.perform(acts);
-    }
-
-    /// Removed from the account on the web (D1.6): forget its place there and
-    /// join again as a machine that never had, so W → R shows the code.
-    fn left(&mut self) {
-        self.machine = None;
-        let _ = std::fs::remove_file(self.dir.join("machine.toml"));
-        self.view.login = None;
-        self.recovery.reported = Default::default();
-        if self.tunnel.is_some() && self.view.signing_in.is_none() {
-            self.sign_in();
-        }
-    }
 
     // --- devices ---------------------------------------------------------
 
@@ -1093,171 +589,18 @@ impl Remote {
             let a = self.asking.take().expect("asking");
             self.refuse(a.conn, "expired");
         }
+        // One that never says who it is, but for the one the person is asked
+        // about.
+        let asking = self.asking.as_ref().map(|a| a.conn);
+        for (id, c) in &self.conns {
+            let late = c.since.elapsed() >= socket::HANDSHAKE;
+            if c.device.is_none() && late && asking != Some(*id) {
+                c.outbox.close();
+            }
+        }
         self.open_projects();
         self.push_due();
         self.read_followed();
         self.jobs_due();
-    }
-
-    fn socket(&mut self, s: Socket) {
-        match s {
-            Socket::Opened(id, outbox) => {
-                self.conns.insert(id, Conn { outbox, ..Conn::default() });
-            }
-            Socket::Closed(id) => {
-                self.conns.remove(&id);
-                self.unheard(id);
-                if self.asking.as_ref().is_some_and(|a| a.conn == id) {
-                    self.asking = None;
-                }
-            }
-            Socket::Message(id, text) => self.message(id, &text),
-        }
-    }
-
-    fn send(&self, conn: u64, message: Value) {
-        if let Some(c) = self.conns.get(&conn) {
-            c.outbox.send(message.to_string());
-        }
-    }
-
-    /// Say why, then close.
-    fn refuse(&self, conn: u64, code: &str) {
-        if let Some(c) = self.conns.get(&conn) {
-            c.outbox.send(json!({"type": "refused", "code": code}).to_string());
-            c.outbox.finish();
-        }
-    }
-
-    fn close(&self, conn: u64) {
-        if let Some(c) = self.conns.get(&conn) {
-            c.outbox.close();
-        }
-    }
-
-    /// To every device that said hello.
-    fn to_devices(&self, message: &Value) {
-        let text = message.to_string();
-        for c in self.conns.values().filter(|c| c.device.is_some()) {
-            c.outbox.send(text.clone());
-        }
-    }
-
-    fn message(&mut self, conn: u64, text: &str) {
-        let Ok(m) = serde_json::from_str::<Value>(text) else { return self.close(conn) };
-        let device = self.conns.get(&conn).and_then(|c| c.device.clone());
-        match (m["type"].as_str(), device) {
-            (Some("hello"), None) => self.hello(conn, &m),
-            (Some("pair"), None) => self.pair(conn, &m),
-            // Nothing else before a hello.
-            (_, None) => self.close(conn),
-            (_, Some(_)) => self.request(conn, &m),
-        }
-    }
-
-    fn hello(&mut self, conn: u64, m: &Value) {
-        let (device, token) =
-            (m["device"].as_str().unwrap_or(""), m["token"].as_str().unwrap_or(""));
-        // A page from another version is told so, rather than forgotten.
-        if m["v"] != VERSION {
-            return self.refuse_version(conn, &m["v"]);
-        }
-        if !self.devices.admits(device, token) {
-            return self.refuse(conn, "unknown_device");
-        }
-        if let Some(d) = self.devices.get_mut(device) {
-            d.last_seen = agents::now();
-        }
-        let _ = self.devices.save();
-        if let Some(c) = self.conns.get_mut(&conn) {
-            c.device = Some(device.to_string());
-        }
-        let machine = self.machine.as_ref().map(|m| json!({"id": m.id, "name": m.name}));
-        let agents = self.agents_message()["agents"].clone();
-        let sessions: Vec<Value> =
-            self.projects.iter().flatten().flat_map(|o| o.agents.sessions_now()).collect();
-        let pendings: Vec<Value> = self.pendings.values().map(|(_, p)| p.clone()).collect();
-        self.send(
-            conn,
-            json!({"type": "welcome", "v": VERSION, "epoch": self.epoch, "machine": machine,
-                   "vapid": self.vapid, "agents": agents, "sessions": sessions,
-                   "tree": self.tree(),
-                   "harnesses": self.harnesses(), "pendings": pendings,
-                   "update": self.update_json(), "notices": self.away_notices,
-                   "voice": self.voice,
-                   "panes": PANES, "message": ["files"]}),
-        );
-        // Each open project's jobs, so a device that connects while one
-        // runs shows it, and one that missed an Eval that could not open
-        // shows why.
-        let jobs: Vec<Value> = self.projects.iter().flatten().map(Open::jobs_message).collect();
-        for message in jobs {
-            self.send(conn, message);
-        }
-        // And its weaves, running or not.
-        let weaves: Vec<Value> = self.projects.iter().flatten().map(Open::weaves_message).collect();
-        for message in weaves {
-            self.send(conn, message);
-        }
-    }
-
-    /// Refused for its version, saying which side is the newer, so the page
-    /// says what to do: reload it, or update Weft here.
-    fn refuse_version(&self, conn: u64, v: &Value) {
-        let newer = if v.as_u64().is_some_and(|v| v > VERSION) { "page" } else { "machine" };
-        if let Some(c) = self.conns.get(&conn) {
-            c.outbox
-                .send(json!({"type": "refused", "code": "version", "newer": newer}).to_string());
-            c.outbox.finish();
-        }
-    }
-
-    fn pair(&mut self, conn: u64, m: &Value) {
-        if m["v"] != VERSION {
-            return self.refuse_version(conn, &m["v"]);
-        }
-        // Not signed in to Weft's service: only the person here can fix it.
-        let Some(machine) = &self.machine else { return self.refuse(conn, "signed_out") };
-        let now = agents::now() / 1000;
-        let checked = devices::check(
-            &self.settings.key,
-            m["assertion"].as_str().unwrap_or(""),
-            now,
-            &machine.id,
-            machine.github_id,
-        );
-        let device = m["device"].as_str().unwrap_or("");
-        let name = m["name"].as_str().unwrap_or("").chars().take(64).collect::<String>();
-        let Ok(a) =
-            checked.and_then(|a| if a.device == device { Ok(a) } else { Err("another device") })
-        else {
-            // A stranger's request never reaches the person.
-            return self.refuse(conn, "not_owner");
-        };
-        if name.is_empty() || self.asking.is_some() || !self.gate.may_ask(Instant::now()) {
-            return self.refuse(conn, "busy");
-        }
-        self.asking = Some(Asking {
-            conn,
-            device: a.device,
-            name,
-            login: a.login,
-            since: Instant::now(),
-            at: agents::now(),
-        });
-        self.send(conn, json!({"type": "asking"}));
-    }
-
-    fn answer_asking(&mut self, device: &str, yes: bool) {
-        if self.asking.as_ref().is_none_or(|a| a.device != device) {
-            return;
-        }
-        let a = self.asking.take().expect("asking");
-        if !yes {
-            return self.refuse(a.conn, "denied");
-        }
-        let token = self.devices.allow(&a.device, &a.name, &a.login, agents::now());
-        let _ = self.devices.save();
-        self.send(a.conn, json!({"type": "paired", "token": token}));
     }
 }

@@ -57,3 +57,15 @@ jobs:
           tool: cargo-nextest
       # Each test in a process of its own, as the tests that set HOME need.
       - run: cargo nextest run --workspace --profile ci
+
+  # No known hole, no licence we cannot ship with, no package from elsewhere.
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-deny
+      - run: cargo deny check

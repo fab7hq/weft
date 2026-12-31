@@ -20,7 +20,7 @@ pub(super) struct EvalLineOf {
 
 impl EvalLineOf {
     /// The line as it stands while its turn runs, or not.
-    pub fn shown(&self, works: bool) -> Option<EvalLine> {
+    pub(super) fn shown(&self, works: bool) -> Option<EvalLine> {
         match &self.line {
             Some(EvalLine::Reading { .. }) => self.line.clone(),
             _ if works => Some(EvalLine::Works),

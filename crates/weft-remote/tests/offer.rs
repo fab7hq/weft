@@ -38,6 +38,23 @@ fn with_no_tunnel_chosen_the_adapters_are_listed_and_a_choice_is_kept() {
     assert!(config.contains("tunnel = \"cloudflared\""), "{config}");
 }
 
+/// Settings that are there and cannot be read are not written over with the
+/// tunnel alone.
+#[test]
+fn a_choice_does_not_replace_settings_that_cannot_be_read() {
+    let mut h = Harness::until(
+        "unreadable",
+        |dir| std::fs::write(dir.join("config.toml"), "[remote]\nenabled = true\n").unwrap(),
+        "choose",
+    );
+    // Written by hand while it runs, in no text.
+    std::fs::write(h.dir.join("config.toml"), b"theme = \"\xff\"\n").unwrap();
+    h.app.act(json!({"act": "choose", "tunnel": "cloudflared"}));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let config = std::fs::read(h.dir.join("config.toml")).unwrap();
+    assert_eq!(config, b"theme = \"\xff\"\n");
+}
+
 /// Installing its program is the person's: missing, the view names it and
 /// its guide; Check starts the tunnel once it is there.
 #[test]

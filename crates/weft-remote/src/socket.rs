@@ -34,6 +34,10 @@ pub const SEND_BUFFER: usize = 64 * 1024;
 /// that never does is closed, so it holds no thread or socket open.
 pub const HANDSHAKE: Duration = Duration::from_secs(10);
 
+/// How long a write may wait for a device that takes nothing. It has then
+/// gone, and its connection ends.
+const TAKES_WITHIN: Duration = Duration::from_secs(30);
+
 /// What a connection tells the loop.
 pub enum Socket {
     Opened(u64, Outbox),
@@ -150,13 +154,17 @@ fn serve<T: From<Socket> + Send + 'static>(id: u64, stream: TcpStream, tx: Sende
             return;
         }
     };
-    // Upgraded: a device may be quiet as long as it likes.
-    if reading.get_ref().set_read_timeout(None).is_err() {
+    // Upgraded: a device may be quiet as long as it likes. The loop ends one
+    // that does not say who it is.
+    let stream = reading.get_ref();
+    if stream.set_read_timeout(None).is_err()
+        || stream.set_write_timeout(Some(TAKES_WITHIN)).is_err()
+    {
         return;
     }
-    let Ok(raw) = reading.get_ref().try_clone() else { return };
+    let (Ok(raw), Ok(ends)) = (stream.try_clone(), stream.try_clone()) else { return };
     let writing = WebSocket::from_raw_socket(raw, Role::Server, Some(config()));
-    let outbox = Outbox::default();
+    let outbox = Outbox::over(ends);
     {
         let outbox = outbox.clone();
         std::thread::spawn(move || outbox.write(writing));
@@ -194,45 +202,51 @@ struct Queue {
 }
 
 /// What waits to be written to one device. Pushing never blocks.
-#[derive(Clone, Default)]
-pub struct Outbox(Arc<(Mutex<Queue>, Condvar)>);
+#[derive(Clone)]
+pub struct Outbox(Arc<Shared>);
+
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    /// The connection, to end it under a write that waits.
+    stream: TcpStream,
+}
 
 impl Outbox {
+    fn over(stream: TcpStream) -> Self {
+        Outbox(Arc::new(Shared { queue: Mutex::default(), ready: Condvar::new(), stream }))
+    }
+
     /// A message the device must have: queued, unless the device has stopped
     /// reading altogether, which closes it.
     pub fn send(&self, text: String) {
-        let (lock, ready) = &*self.0;
-        let mut q = lock.lock().expect("outbox");
+        let mut q = self.0.queue.lock().expect("outbox");
         if q.items.len() >= 2 * QUEUE {
-            q.closed = true;
-        } else {
-            q.items.push_back(text);
+            drop(q);
+            return self.close();
         }
-        ready.notify_one();
+        q.items.push_back(text);
+        self.0.ready.notify_one();
     }
 
     /// How many messages wait to be written.
     pub fn queued(&self) -> usize {
-        self.0.0.lock().expect("outbox").items.len()
+        self.0.queue.lock().expect("outbox").items.len()
     }
 
     /// Close the connection once what is queued has been written: a refusal,
     /// then the end.
     pub fn finish(&self) {
-        let (lock, ready) = &*self.0;
-        lock.lock().expect("outbox").finishing = true;
-        ready.notify_one();
+        self.0.queue.lock().expect("outbox").finishing = true;
+        self.0.ready.notify_one();
     }
 
-    /// Close the connection at once: what is queued is dropped.
+    /// Close the connection at once: what is queued is dropped, and a write
+    /// that waits for the device ends with it.
     pub fn close(&self) {
-        let (lock, ready) = &*self.0;
-        lock.lock().expect("outbox").closed = true;
-        ready.notify_one();
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.0.0.lock().expect("outbox").closed
+        self.0.queue.lock().expect("outbox").closed = true;
+        self.0.ready.notify_one();
+        AsShutdown::shutdown(&self.0.stream);
     }
 
     /// The writer thread: one message at a time, until closed.
@@ -240,10 +254,10 @@ impl Outbox {
     where
         S: std::io::Read + Write + AsShutdown,
     {
-        let (lock, ready) = &*self.0;
+        let Shared { queue, ready, .. } = &*self.0;
         loop {
             let text = {
-                let mut q = lock.lock().expect("outbox");
+                let mut q = queue.lock().expect("outbox");
                 while q.items.is_empty() && !q.closed && !q.finishing {
                     q = ready.wait(q).expect("outbox");
                 }
@@ -256,7 +270,7 @@ impl Outbox {
                 break;
             }
         }
-        lock.lock().expect("outbox").closed = true;
+        queue.lock().expect("outbox").closed = true;
         let _ = ws.close(None);
         let _ = ws.flush();
         ws.get_ref().shutdown();

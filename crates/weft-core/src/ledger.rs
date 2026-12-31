@@ -5,6 +5,8 @@
 //! append-only and each line is written whole: a reader sees a prefix of
 //! complete lines, possibly followed by a partial tail, which is discarded.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -170,6 +172,10 @@ impl Unit {
         }
         self.sent_phrase().into()
     }
+    /// Not sealed and not cancelled: what `OPEN` counts.
+    pub fn is_open(&self) -> bool {
+        self.sealed.is_none() && !self.cancelled
+    }
 
     /// Where each of RingFrame's three acts stands. The list shows one line
     /// per act, because one collapsed status cannot say both that the Ask
@@ -201,11 +207,6 @@ impl Unit {
             Sent::Arrived { exact: true } => "sent · word for word",
             Sent::Arrived { exact: false } => "sent, reworded",
         }
-    }
-
-    /// Not sealed and not cancelled: what `OPEN` counts.
-    pub fn is_open(&self) -> bool {
-        self.sealed.is_none() && !self.cancelled
     }
 }
 
@@ -243,174 +244,199 @@ fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     cur.as_str()
 }
 
+/// The units of work a ledger's events make, in the order they were asked.
 pub fn project(events: &[Value]) -> Vec<Unit> {
-    let mut units: Vec<Unit> = Vec::new();
-    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    // `eval.gathered` names only its Eval, so each Eval's Asks are kept from
-    // `eval.opened`.
-    let mut opened: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
-
+    let mut asked = Asked::default();
     for e in events {
-        let kind = s(e, &["type"]).unwrap_or_default();
-        let id = s(e, &["id"]).unwrap_or_default().to_string();
-        let data = e.get("data").cloned().unwrap_or(Value::Null);
-
-        match kind {
-            // Asked, before anything is composed: on the list at once, so an
-            // Ask whose composing never finished is not lost.
-            "ask.requested" => {
-                if index.contains_key(&id) {
-                    continue;
-                }
-                index.insert(id.clone(), units.len());
-                units.push(Unit {
-                    ask_id: id,
-                    title: s(&data, &["title"]).unwrap_or("untitled").to_string(),
-                    harness: s(&data, &["host", "name"]).unwrap_or("unknown").to_string(),
-                    // Captured by the prompt hook, from the host itself.
-                    session_ref: s(&data, &["host", "session_ref"]).map(str::to_string),
-                    asked_at: s(e, &["time"]).unwrap_or_default().to_string(),
-                    requested_only: true,
-                    follows: follows(e),
-                    ..Default::default()
-                });
-            }
-            "ask.compiled" => {
-                let mode = s(&data, &["delivery_mode"]).unwrap_or_default().to_string();
-                // A dispatch route has nothing for the person to send.
-                let sent =
-                    if mode == "native_dispatch" { Sent::TakenByAgent } else { Sent::NotSent };
-                // The compile of an Ask already on the list as asked takes its
-                // place there, and keeps when it was asked.
-                let asked = index.get(&id).map(|i| units[*i].asked_at.clone());
-                let requested = index.get(&id).and_then(|i| units[*i].follows.clone());
-                let at = *index.entry(id.clone()).or_insert(units.len());
-                let unit = Unit {
-                    ask_id: id,
-                    title: s(&data, &["title"]).unwrap_or("untitled").to_string(),
-                    harness: s(&data, &["host", "name"]).unwrap_or("unknown").to_string(),
-                    // Only a captured reference. `session_ref_source` says how
-                    // RingFrame came by it, and anything it did not capture
-                    // from the host itself is not a session Weft may reopen.
-                    session_ref: (s(&data, &["host", "session_ref_source"]) == Some("capture"))
-                        .then(|| s(&data, &["host", "session_ref"]).map(str::to_string))
-                        .flatten(),
-                    route: s(&data, &["selected_capability"]).unwrap_or_default().to_string(),
-                    asked_at: asked
-                        .unwrap_or_else(|| s(e, &["time"]).unwrap_or_default().to_string()),
-                    delivery_mode: mode,
-                    sent,
-                    follows: follows(e).or(requested),
-                    base_commit: s(&data, &["base_commit"]).map(str::to_string),
-                    tasks: data
-                        .pointer("/classification/task")
-                        .and_then(Value::as_array)
-                        .map(|t| t.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                        .unwrap_or_default(),
-                    ..Default::default()
-                };
-                if at == units.len() {
-                    units.push(unit);
-                } else {
-                    units[at] = unit;
-                }
-            }
-            "ask.confirmed" => {
-                if let Some(u) = index.get(&id).and_then(|i| units.get_mut(*i)) {
-                    u.confirmed = true;
-                    if u.delivery_mode == "human_handoff" && u.sent == Sent::NotSent {
-                        u.sent = Sent::ReadyToSend;
-                    }
-                }
-            }
-            "ask.cancelled" => {
-                if let Some(u) = index.get(&id).and_then(|i| units.get_mut(*i)) {
-                    u.cancelled = true;
-                }
-            }
-            "ask.delivery" => {
-                if let Some(u) = index.get(&id).and_then(|i| units.get_mut(*i)) {
-                    match s(&data, &["state"]) {
-                        Some("native_accepted") => u.sent = Sent::TakenByAgent,
-                        Some("handoff_ready") if u.sent == Sent::NotSent => {
-                            u.sent = Sent::ReadyToSend
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            "ask.submission" => {
-                if let Some(u) = index.get(&id).and_then(|i| units.get_mut(*i)) {
-                    let exact = data.get("as_modified").and_then(Value::as_bool) != Some(true);
-                    if s(&data, &["state"]) == Some("attributed") {
-                        // The person's word that it was sent: it went, but no
-                        // hook saw it arrive, so a receipt, in either order,
-                        // outranks it.
-                        if !matches!(u.sent, Sent::Arrived { .. }) {
-                            u.sent = Sent::Unconfirmed;
-                        }
-                        continue;
-                    }
-                    u.sent = Sent::Arrived { exact };
-                    u.arrived_at = s(e, &["time"]).map(str::to_string);
-                    if s(&data, &["state"]) == Some("observed")
-                        && let (Some(host), Some(session)) =
-                            (s(&data, &["host", "name"]), s(&data, &["host", "session_ref"]))
-                    {
-                        u.arrived = Some(Arrival { host: host.into(), session: session.into() });
-                    }
-                }
-            }
+        let id = s(e, &["id"]).unwrap_or_default();
+        let data = e.get("data").unwrap_or(&Value::Null);
+        match s(e, &["type"]).unwrap_or_default() {
+            "ask.requested" => asked.requested(id, e, data),
+            "ask.compiled" => asked.compiled(id, e, data),
+            "ask.confirmed" => asked.confirmed(id),
+            "ask.cancelled" => asked.cancelled(id),
+            "ask.delivery" => asked.delivery(id, data),
+            "ask.submission" => asked.submission(id, e, data),
             "eval.opened" => {
-                opened.insert(id, basis_asks(&data));
+                asked.opened.insert(id.to_string(), basis_asks(data));
             }
-            "eval.gathered" => {
-                let gathered =
-                    Gathered { eval_id: id.clone(), by: s(&data, &["host"]).unwrap_or("?").into() };
-                for ask in opened.get(&id).into_iter().flatten() {
-                    if let Some(u) = index.get(ask).and_then(|i| units.get_mut(*i)) {
-                        u.gathered = Some(gathered.clone());
-                    }
-                }
-            }
-            "eval.completed" => {
-                for ask in basis_asks(&data) {
-                    if let Some(u) = index.get(&ask).and_then(|i| units.get_mut(*i))
-                        && u.gathered.as_ref().is_some_and(|g| g.eval_id == id)
-                    {
-                        u.gathered = None;
-                    }
-                }
-                let Some(report) = Report::of(&data) else {
-                    continue;
-                };
-                let check = Check {
-                    eval_id: id,
-                    report,
-                    judged_by: s(&data, &["judged_by"]).map(str::to_string),
-                };
-                for ask in basis_asks(&data) {
-                    if let Some(u) = index.get(&ask).and_then(|i| units.get_mut(*i)) {
-                        u.check = Some(check.clone());
-                    }
-                }
-            }
-            "seal.created" => {
-                let disposition = s(&data, &["disposition"]).unwrap_or_default().to_string();
-                let at = s(e, &["time"]).unwrap_or_default().to_string();
-                for ask in basis_asks(&data) {
-                    if let Some(u) = index.get(&ask).and_then(|i| units.get_mut(*i)) {
-                        u.sealed = Some(disposition.clone());
-                        u.seal_id = Some(id.clone());
-                        u.sealed_at = Some(at.clone());
-                    }
-                }
-            }
+            "eval.gathered" => asked.gathered(id, data),
+            "eval.completed" => asked.completed(id, data),
+            "seal.created" => asked.sealed(id, e, data),
             _ => {}
         }
     }
-    units
+    asked.units
+}
+
+/// The units as the events so far leave them: one function per event.
+#[derive(Default)]
+struct Asked {
+    units: Vec<Unit>,
+    /// Where each Ask's unit is in `units`.
+    index: HashMap<String, usize>,
+    /// `eval.gathered` names only its Eval, so each Eval's Asks are kept from
+    /// `eval.opened`.
+    opened: HashMap<String, Vec<String>>,
+}
+
+impl Asked {
+    /// The unit of an Ask, when it is on the list.
+    fn unit(&mut self, ask: &str) -> Option<&mut Unit> {
+        self.index.get(ask).and_then(|i| self.units.get_mut(*i))
+    }
+
+    /// Asked, before anything is composed: on the list at once, so an Ask
+    /// whose composing never finished is not lost.
+    fn requested(&mut self, id: &str, e: &Value, data: &Value) {
+        if self.index.contains_key(id) {
+            return;
+        }
+        self.index.insert(id.to_string(), self.units.len());
+        self.units.push(Unit {
+            ask_id: id.to_string(),
+            title: s(data, &["title"]).unwrap_or("untitled").to_string(),
+            harness: s(data, &["host", "name"]).unwrap_or("unknown").to_string(),
+            // Captured by the prompt hook, from the host itself.
+            session_ref: s(data, &["host", "session_ref"]).map(str::to_string),
+            asked_at: s(e, &["time"]).unwrap_or_default().to_string(),
+            requested_only: true,
+            follows: follows(e),
+            ..Default::default()
+        });
+    }
+
+    /// Composed. The compile of an Ask already on the list as asked takes its
+    /// place there, and keeps when it was asked.
+    fn compiled(&mut self, id: &str, e: &Value, data: &Value) {
+        let mode = s(data, &["delivery_mode"]).unwrap_or_default().to_string();
+        // A dispatch route has nothing for the person to send.
+        let sent = if mode == "native_dispatch" { Sent::TakenByAgent } else { Sent::NotSent };
+        let was = self.unit(id);
+        let asked = was.as_ref().map(|u| u.asked_at.clone());
+        let requested = was.and_then(|u| u.follows.clone());
+        let unit = Unit {
+            ask_id: id.to_string(),
+            title: s(data, &["title"]).unwrap_or("untitled").to_string(),
+            harness: s(data, &["host", "name"]).unwrap_or("unknown").to_string(),
+            // Only a captured reference. `session_ref_source` says how
+            // RingFrame came by it, and anything it did not capture
+            // from the host itself is not a session Weft may reopen.
+            session_ref: (s(data, &["host", "session_ref_source"]) == Some("capture"))
+                .then(|| s(data, &["host", "session_ref"]).map(str::to_string))
+                .flatten(),
+            route: s(data, &["selected_capability"]).unwrap_or_default().to_string(),
+            asked_at: asked.unwrap_or_else(|| s(e, &["time"]).unwrap_or_default().to_string()),
+            delivery_mode: mode,
+            sent,
+            follows: follows(e).or(requested),
+            base_commit: s(data, &["base_commit"]).map(str::to_string),
+            tasks: data
+                .pointer("/classification/task")
+                .and_then(Value::as_array)
+                .map(|t| t.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        match self.unit(id) {
+            Some(was) => *was = unit,
+            None => {
+                self.index.insert(id.to_string(), self.units.len());
+                self.units.push(unit);
+            }
+        }
+    }
+
+    /// The person confirmed the prompt: on a handoff route it is theirs to send.
+    fn confirmed(&mut self, id: &str) {
+        let Some(u) = self.unit(id) else { return };
+        u.confirmed = true;
+        if u.delivery_mode == "human_handoff" && u.sent == Sent::NotSent {
+            u.sent = Sent::ReadyToSend;
+        }
+    }
+
+    /// The person took the Ask back.
+    fn cancelled(&mut self, id: &str) {
+        if let Some(u) = self.unit(id) {
+            u.cancelled = true;
+        }
+    }
+
+    /// How the prompt was handed over: taken by the agent, or ready to be typed.
+    fn delivery(&mut self, id: &str, data: &Value) {
+        let Some(u) = self.unit(id) else { return };
+        match s(data, &["state"]) {
+            Some("native_accepted") => u.sent = Sent::TakenByAgent,
+            Some("handoff_ready") if u.sent == Sent::NotSent => u.sent = Sent::ReadyToSend,
+            _ => {}
+        }
+    }
+
+    /// The prompt was sent: seen by a hook, or on the person's word.
+    fn submission(&mut self, id: &str, e: &Value, data: &Value) {
+        let Some(u) = self.unit(id) else { return };
+        if s(data, &["state"]) == Some("attributed") {
+            // The person's word that it was sent: it went, but no
+            // hook saw it arrive, so a receipt, in either order,
+            // outranks it.
+            if !matches!(u.sent, Sent::Arrived { .. }) {
+                u.sent = Sent::Unconfirmed;
+            }
+            return;
+        }
+        let exact = data.get("as_modified").and_then(Value::as_bool) != Some(true);
+        u.sent = Sent::Arrived { exact };
+        u.arrived_at = s(e, &["time"]).map(str::to_string);
+        if s(data, &["state"]) == Some("observed")
+            && let (Some(host), Some(session)) =
+                (s(data, &["host", "name"]), s(data, &["host", "session_ref"]))
+        {
+            u.arrived = Some(Arrival { host: host.into(), session: session.into() });
+        }
+    }
+
+    /// An open Eval has its change gathered: kept on each of its Asks.
+    fn gathered(&mut self, id: &str, data: &Value) {
+        let by = s(data, &["host"]).unwrap_or("?");
+        for ask in self.opened.get(id).cloned().unwrap_or_default() {
+            if let Some(u) = self.unit(&ask) {
+                u.gathered = Some(Gathered { eval_id: id.into(), by: by.into() });
+            }
+        }
+    }
+
+    /// An Eval is over: nothing of it is gathered still, and its report, when
+    /// it has one, is on each of its Asks.
+    fn completed(&mut self, id: &str, data: &Value) {
+        let check = Report::of(data).map(|report| Check {
+            eval_id: id.to_string(),
+            report,
+            judged_by: s(data, &["judged_by"]).map(str::to_string),
+        });
+        for ask in basis_asks(data) {
+            let Some(u) = self.unit(&ask) else { continue };
+            if u.gathered.as_ref().is_some_and(|g| g.eval_id == id) {
+                u.gathered = None;
+            }
+            if check.is_some() {
+                u.check = check.clone();
+            }
+        }
+    }
+
+    /// A Seal closed the Asks it names.
+    fn sealed(&mut self, id: &str, e: &Value, data: &Value) {
+        let disposition = s(data, &["disposition"]).unwrap_or_default();
+        let at = s(e, &["time"]).unwrap_or_default();
+        for ask in basis_asks(data) {
+            if let Some(u) = self.unit(&ask) {
+                u.sealed = Some(disposition.to_string());
+                u.seal_id = Some(id.to_string());
+                u.sealed_at = Some(at.to_string());
+            }
+        }
+    }
 }
 
 fn basis_asks(data: &Value) -> Vec<String> {
@@ -421,26 +447,8 @@ fn basis_asks(data: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A score as the Atlas writes it: two places, a trailing 0 dropped (1.0, 0.67, 0.5).
-pub fn score(value: f64) -> String {
-    let two = format!("{value:.2}");
-    match two.strip_suffix('0') {
-        Some(one) => one.to_string(),
-        None => two,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-
-    /// A score as the Atlas writes it (T5.6, M5.7): two places, a trailing 0 dropped.
-    #[test]
-    fn a_score_reads_as_the_atlas_writes_it() {
-        assert_eq!(
-            [1.0, 0.67, 0.5, 0.0, 0.333].map(super::score),
-            ["1.0", "0.67", "0.5", "0.0", "0.33"]
-        );
-    }
 
     use super::*;
     use serde_json::json;

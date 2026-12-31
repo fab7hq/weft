@@ -80,10 +80,6 @@ impl Routing {
         self.by_act.get(act).map(String::as_str)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.by_act.is_empty()
-    }
-
     /// Every harness an act or an Eval stage is routed to, once each, sorted.
     pub fn harnesses(&self) -> Vec<String> {
         let stages = self.eval_stages.iter().flat_map(|s| s.as_object().into_iter().flatten());

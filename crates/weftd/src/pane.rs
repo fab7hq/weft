@@ -5,7 +5,7 @@
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -51,7 +51,9 @@ pub struct Pane {
     master: Box<dyn MasterPty + Send>,
     /// Shared with the terminal, which answers what the harness asks about
     /// it (where the cursor is, what it is, its colours) as a terminal would.
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// What is typed: written by a thread, since a program that does not read
+    /// holds up who writes.
+    typed: Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -91,7 +93,15 @@ impl Pane {
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
 
-        let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
+        let mut writer = pair.master.take_writer()?;
+        let (typed, to_write) = channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            while let Ok(bytes) = to_write.recv() {
+                if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+                    return;
+                }
+            }
+        });
         // A harness that asks about its terminal waits for the answer, and
         // some give up and quit without it. The terminal only collects its
         // answers; the reader writes them (`take_chunk`).
@@ -103,7 +113,7 @@ impl Pane {
             }
         });
         let term = Arc::new(Mutex::new(term.on_light(light)));
-        let answer = Arc::clone(&writer);
+        let answer = typed.clone();
         let seq = Arc::new(AtomicU64::new(0));
         let (prints, printed) = channel();
         let mut reader = pair.master.try_clone_reader()?;
@@ -117,10 +127,7 @@ impl Pane {
                 }
                 let bytes = buf[..n].to_vec();
                 let number = take_chunk(&sink, &answers, &numbering, &bytes, |reply| {
-                    if let Ok(mut w) = answer.lock() {
-                        let _ = w.write_all(reply);
-                        let _ = w.flush();
-                    }
+                    let _ = answer.send(reply.to_vec());
                 });
                 // The same bytes go to whoever is streaming this pane, so a
                 // client rebuilds the screen from the harness's own output.
@@ -134,7 +141,7 @@ impl Pane {
             seq,
             printed: Some(printed),
             master: pair.master,
-            writer,
+            typed,
             child,
         })
     }
@@ -191,10 +198,7 @@ impl Pane {
     /// A keystroke the person typed while focused on this pane. Passed through
     /// untouched — Weft reserves only its toggle key.
     pub fn send(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut writer = self.writer.lock().expect("pane writer");
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+        Ok(self.typed.send(bytes.to_vec())?)
     }
 }
 
@@ -285,6 +289,17 @@ mod tests {
         assert!(written.starts_with(b"\x1b[?"), "the identity answer: {written:?}");
     }
 
+    /// More is typed than its program reads: who types does not wait for it.
+    #[test]
+    fn typing_into_a_program_that_reads_nothing_holds_nobody_up() {
+        let mut pane = sh("stty raw; sleep 300");
+        let from = std::time::Instant::now();
+        pane.send(&vec![b'x'; 1024 * 1024]).unwrap();
+        pane.send(b"y").unwrap();
+        assert!(from.elapsed() < std::time::Duration::from_secs(1), "{:?}", from.elapsed());
+        pane.stop();
+    }
+
     /// Stopping a pane ends what it started too: a process in a group of
     /// its own, and one that ignores the hang-up.
     #[test]
@@ -301,6 +316,7 @@ mod tests {
         let pid = |name: &str| -> i32 {
             std::fs::read_to_string(dir.join(name)).unwrap().trim().parse().unwrap()
         };
+        // SAFETY: signal 0 is sent to nobody; it only asks.
         let alive = |p: i32| unsafe { libc::kill(p, 0) == 0 };
         let (own, deaf) = (pid("own"), pid("deaf"));
         assert!(alive(own) && alive(deaf), "both started");

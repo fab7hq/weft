@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use p256::ecdsa::signature::Signer;
@@ -51,7 +51,7 @@ pub fn vapid(dir: &Path) -> anyhow::Result<Vapid> {
 /// The public key a browser subscribes with: base64url of the uncompressed
 /// point.
 pub fn public(key: &Vapid) -> String {
-    Base64UrlUnpadded::encode_string(key.verifying_key().to_encoded_point(false).as_bytes())
+    Base64UrlUnpadded::encode_string(key.verifying_key().to_sec1_point(false).as_bytes())
 }
 
 /// The `Authorization` a push service asks of a sender (RFC 8292): a JWT
@@ -138,7 +138,7 @@ pub fn sender<T: From<Gone> + Send + 'static>(key: Vapid, gone: Sender<T>) -> Se
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
-        let mut jwts: HashMap<String, (Instant, String)> = HashMap::new();
+        let mut jwts: HashMap<String, (SystemTime, String)> = HashMap::new();
         while let Ok(job) = rx.recv() {
             let Some(request) = request(&key, &mut jwts, &job) else { continue };
             if let Ok(response) = http.run(request)
@@ -155,26 +155,25 @@ pub fn sender<T: From<Gone> + Send + 'static>(key: Vapid, gone: Sender<T>) -> Se
 /// The encrypted request for one push, with its headers.
 pub fn request(
     key: &Vapid,
-    jwts: &mut HashMap<String, (Instant, String)>,
+    jwts: &mut HashMap<String, (SystemTime, String)>,
     job: &Job,
 ) -> Option<http::Request<Vec<u8>>> {
     let endpoint: http::Uri = job.subscription["endpoint"].as_str()?.parse().ok()?;
     let decode =
         |k: &str| Base64UrlUnpadded::decode_vec(job.subscription["keys"][k].as_str()?).ok();
     let ua_public = web_push_native::p256::PublicKey::from_sec1_bytes(&decode("p256dh")?).ok()?;
-    let auth_bytes = decode("auth")?;
-    if auth_bytes.len() != 16 {
-        return None;
-    }
-    let auth = Auth::clone_from_slice(&auth_bytes);
+    // 16 bytes, or no subscription a push can be encrypted for.
+    let auth = Auth::try_from(decode("auth")?.as_slice()).ok()?;
     let origin = format!("{}://{}", endpoint.scheme_str()?, endpoint.authority()?);
-    let fresh = jwts.get(&origin).is_some_and(|(made, _)| made.elapsed() < JWT_RENEW);
+    // By the clock on the wall, which goes on while the machine sleeps.
+    let fresh =
+        jwts.get(&origin).is_some_and(|(made, _)| made.elapsed().is_ok_and(|age| age < JWT_RENEW));
     if !fresh {
         // The audience is the push service's scheme and host, without a port.
         let audience = format!("{}://{}", endpoint.scheme_str()?, endpoint.host()?);
-        let now =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        jwts.insert(origin.clone(), (Instant::now(), authorization(key, &audience, now)));
+        let now = SystemTime::now();
+        let seconds = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+        jwts.insert(origin.clone(), (now, authorization(key, &audience, seconds)));
     }
     let vapid = jwts[&origin].1.clone();
     let mut request = WebPushBuilder::new(endpoint, ua_public, auth)
@@ -184,8 +183,15 @@ pub fn request(
     let headers = request.headers_mut();
     headers.insert("authorization", vapid.parse().ok()?);
     headers.insert("urgency", "high".parse().ok()?);
-    headers.insert("topic", job.topic.parse().ok()?);
+    headers.insert("topic", topic(&job.topic).parse().ok()?);
     Some(request)
+}
+
+/// The topic of what a push is about. A push service takes 32 characters of
+/// base64url at most (RFC 8030), so it is made from the name, not the name.
+fn topic(of: &str) -> String {
+    use sha2::Digest as _;
+    Base64UrlUnpadded::encode_string(&sha2::Sha256::digest(of)[..24])
 }
 
 /// What a push says: the same words as the terminal notice, nothing from the
@@ -275,6 +281,46 @@ mod tests {
             json!({"tag": "eval:evl_1:weft", "title": "Eval in weft",
                    "body": "Eval done, 5 to look at", "count": 0})
         );
+    }
+
+    fn job(topic: &str) -> Job {
+        let browser = p256::SecretKey::from_slice(&[3; 32]).unwrap();
+        let p256dh = Base64UrlUnpadded::encode_string(&browser.public_key().to_sec1_bytes());
+        let auth = Base64UrlUnpadded::encode_string(&[5; 16]);
+        let keys = json!({"p256dh": p256dh, "auth": auth});
+        let subscription = json!({"endpoint": "https://push.example/1", "keys": keys});
+        Job { device: "d_1".into(), subscription, topic: topic.into(), payload: json!({}) }
+    }
+
+    /// RFC 8030 §5.4: 32 characters of base64url at most, or it is refused.
+    #[test]
+    fn a_topic_is_one_a_push_service_takes() {
+        let key = SigningKey::from_slice(&[1; 32]).unwrap();
+        let topic = |of: &str| {
+            let request = request(&key, &mut HashMap::new(), &job(of)).unwrap();
+            request.headers()["topic"].to_str().unwrap().to_string()
+        };
+        for of in ["staged:delivery/st-2", "eval:evl_1:a folder with a long name é"] {
+            let made = topic(of);
+            let taken = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            assert!(made.len() <= 32 && made.chars().all(taken), "{made}");
+            assert_eq!(made, topic(of), "the next replaces it");
+        }
+        assert_ne!(topic("a-1"), topic("a-2"));
+    }
+
+    #[test]
+    fn a_pass_made_before_the_machine_slept_is_made_again() {
+        let key = SigningKey::from_slice(&[1; 32]).unwrap();
+        let mut jwts = HashMap::new();
+        request(&key, &mut jwts, &job("a")).unwrap();
+        let (made, first) = jwts["https://push.example"].clone();
+        request(&key, &mut jwts, &job("a")).unwrap();
+        assert_eq!(jwts["https://push.example"], (made, first), "one for many pushes");
+        let slept = made - Duration::from_secs(2 * 3600);
+        jwts.insert("https://push.example".into(), (slept, "old".into()));
+        let again = request(&key, &mut jwts, &job("a")).unwrap();
+        assert_ne!(again.headers()["authorization"], "old");
     }
 
     #[test]

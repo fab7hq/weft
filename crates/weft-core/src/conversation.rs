@@ -842,7 +842,7 @@ mod tests {
             crate::harness::Harness::of("grok", &file).is_some(),
             "no [conversation] still reads"
         );
-        file["conversation"] = table.clone();
+        file["conversation"] = table;
         file["conversation"].as_object_mut().unwrap().remove("verified");
         assert!(crate::harness::Harness::of("grok", &file).is_none(), "no verified");
     }

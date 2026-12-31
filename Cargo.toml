@@ -16,6 +16,22 @@ exclude = ["vendor/tinyasr"]
 # the crates', which is fifteen of nearly three hundred and looks like a pass.
 default-members = [".", "crates/*"]
 
+# What ENGINEERING.md asks for and a tool can see. `unwrap` and long functions
+# are asked for in each crate's root, so that tests are free of them.
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+mem_forget = "warn"
+redundant_clone = "warn"
+significant_drop_in_scrutinee = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1.0.104"
 serde_json = "1.0.151"

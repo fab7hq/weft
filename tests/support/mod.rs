@@ -45,7 +45,7 @@ done
 /// [`STAND_IN`], written to `<dir>/app.sh`: Grok Build's fixture, its
 /// configuration in `<dir>/home`, where the person turned asking about
 /// folders off.
-pub fn headless_file(dir: &Path) -> String {
+pub(crate) fn headless_file(dir: &Path) -> String {
     let home = dir.join("home");
     std::fs::create_dir_all(&home).expect("its home");
     std::fs::write(home.join("config.toml"), "[folder_trust]\nenabled = false\n").expect("trust");
@@ -67,7 +67,7 @@ pub fn headless_file(dir: &Path) -> String {
 }
 
 /// Harnesses named `names`, each as [`headless_file`] in `dir`.
-pub fn headless_harnesses(dir: &Path, names: &[&str]) -> weft_core::harness::Harnesses {
+pub(crate) fn headless_harnesses(dir: &Path, names: &[&str]) -> weft_core::harness::Harnesses {
     let files = names.iter().map(|n| (n.to_string(), headless_file(dir))).collect();
     let (read, unread) = weft_core::harness::Harnesses::read(files);
     assert!(unread.is_empty(), "the stand-in's harness files read: {unread:?}");
@@ -75,7 +75,7 @@ pub fn headless_harnesses(dir: &Path, names: &[&str]) -> weft_core::harness::Har
 }
 
 /// The variables the agent in `pane` was started with, once it has said.
-pub fn pane_env(dir: &Path, pane: u32) -> Vec<(String, String)> {
+pub(crate) fn pane_env(dir: &Path, pane: u32) -> Vec<(String, String)> {
     let path = dir.join(format!("pane-{pane}"));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !path.exists() {
@@ -89,19 +89,19 @@ pub fn pane_env(dir: &Path, pane: u32) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn token_of(dir: &Path, pane: u32) -> String {
+pub(crate) fn token_of(dir: &Path, pane: u32) -> String {
     pane_env(dir, pane).into_iter().find(|(k, _)| k == "WEFT_PANE_TOKEN").expect("token").1
 }
 
 /// One `signal` line to the daemon, as `weft signal` sends it.
-pub fn signal(socket: &Path, sent: Sent) {
+pub(crate) fn signal(socket: &Path, sent: Sent) {
     let mut s = UnixStream::connect(socket).expect("the daemon");
     s.write_all(&Line::Event(Event::Signal(Box::new(sent))).encode()).expect("sent");
 }
 
 /// What the agent in `pane` (started from [`agent`] in `dir`) signals:
 /// `event`, of `session`, in `root`.
-pub fn pane_says(
+pub(crate) fn pane_says(
     socket: &Path,
     dir: &Path,
     root: &Path,
@@ -129,12 +129,12 @@ pub fn pane_says(
 }
 
 /// Where a test's agents tell it which pane they are in.
-pub fn agents_dir(socket: &Path) -> PathBuf {
+pub(crate) fn agents_dir(socket: &Path) -> PathBuf {
     socket.with_extension("agents")
 }
 
 /// A Git repository at `root` with one empty commit, and how to run Git in it.
-pub fn git_repo(root: &Path) -> impl Fn(&[&str]) + '_ {
+pub(crate) fn git_repo(root: &Path) -> impl Fn(&[&str]) + '_ {
     std::fs::create_dir_all(root).unwrap();
     let git = move |args: &[&str]| {
         let ok = std::process::Command::new("/usr/bin/git")
@@ -153,7 +153,7 @@ pub fn git_repo(root: &Path) -> impl Fn(&[&str]) + '_ {
 
 /// A project at `root` that RingFrame is set up in, with its test
 /// configuration in `home`. `HOME` must already be `home`.
-pub fn set_up(root: &Path, home: &Path) {
+pub(crate) fn set_up(root: &Path, home: &Path) {
     let _ = git_repo(root);
     assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
     let config =
@@ -163,7 +163,7 @@ pub fn set_up(root: &Path, home: &Path) {
 }
 
 /// Open an Eval of this work, as `request`.
-pub fn eval_open(unit: &str, request: &str) -> Call {
+pub(crate) fn eval_open(unit: &str, request: &str) -> Call {
     Call::EvalOpen {
         unit: unit.into(),
         request: request.into(),
@@ -176,7 +176,7 @@ pub fn eval_open(unit: &str, request: &str) -> Call {
 /// A project at `root` as Weft 0.8.5 left it, with its Asks (some still open),
 /// Evals and a Seal on record, and RingFrame's test configuration in `home`.
 /// `HOME` must already be `home`. Returns its Seal's id.
-pub fn recorded(root: &Path, home: &Path) -> String {
+pub(crate) fn recorded(root: &Path, home: &Path) -> String {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("crates/weftd/tests/fixtures/baseline/state/v0.8.5/settled/state.tar.gz");
     let dir = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
@@ -197,7 +197,7 @@ pub fn recorded(root: &Path, home: &Path) -> String {
 
 /// The task lines typed into a judge, in order: each task, and where its
 /// answer goes.
-pub fn task_lines(typed: &str) -> Vec<(String, PathBuf, PathBuf)> {
+pub(crate) fn task_lines(typed: &str) -> Vec<(String, PathBuf, PathBuf)> {
     typed
         .match_indices("Eval task ")
         .filter_map(|(i, _)| {
@@ -215,7 +215,7 @@ pub fn task_lines(typed: &str) -> Vec<(String, PathBuf, PathBuf)> {
 /// A question reader's answer, from its brief: each item in a question of
 /// its own, of the first kind it allows; a `what_did_you_mean` quotes the
 /// start of the first Ask.
-pub fn questions_for(brief: &str) -> Value {
+pub(crate) fn questions_for(brief: &str) -> Value {
     let words: String = brief
         .split("## The requests\n\n=== ")
         .nth(1)
@@ -248,7 +248,7 @@ pub fn questions_for(brief: &str) -> Value {
 
 /// What a task asks for, by its id: the person's requirements, or a reading
 /// of the change.
-pub fn kind_of(task: &str) -> &'static str {
+pub(crate) fn kind_of(task: &str) -> &'static str {
     match task.rsplit('~').next().unwrap_or_default() {
         l if l.starts_with('q') => "requirements",
         _ => "read",
@@ -256,14 +256,14 @@ pub fn kind_of(task: &str) -> &'static str {
 }
 
 /// Whether a task reads again what an earlier reading left open.
-pub fn is_reread(task: &str) -> bool {
+pub(crate) fn is_reread(task: &str) -> bool {
     task.rsplit('~').next().is_some_and(|l| l.starts_with("rr"))
 }
 
 /// A reader's answer to its task file: the requirements quoting the Ask's
 /// words; every unit serving the first requirement; every requirement
 /// unknown, with what would settle it, so each is read once more.
-pub fn answer(kind: &str, file: &Value) -> Value {
+pub(crate) fn answer(kind: &str, file: &Value) -> Value {
     let list = |key: &str| file[key].as_array().cloned().unwrap_or_default();
     if file["kind"] == "question" {
         let out = file["output"].as_str().unwrap_or_default();

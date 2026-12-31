@@ -110,3 +110,23 @@ fn more_than_fifty_messages_in_a_second_closes_the_socket() {
     }
     assert_eq!(heard, 50);
 }
+
+/// A device that no longer reads leaves its writer waiting on the network.
+/// Closed, it is cut off all the same, and nothing it says is heard any more.
+#[test]
+fn one_that_reads_nothing_is_cut_off_when_it_is_closed() {
+    let (port, rx) = listening();
+    let mut ws = connect(port, "/ws", socket::ORIGIN).unwrap();
+    let (_, outbox) = opened(&rx);
+    let much = "x".repeat(1024 * 1024);
+    for _ in 0..20 {
+        outbox.send(much.clone());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(outbox.queued() > 0, "its writer waits");
+    outbox.close();
+    let said = rx.recv_timeout(Duration::from_secs(2));
+    assert!(matches!(said, Ok(Socket::Closed(_))), "still open");
+    let _ = ws.send(Message::text("{}"));
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "still heard");
+}

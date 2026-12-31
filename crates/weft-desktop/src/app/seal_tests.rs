@@ -300,7 +300,7 @@ fn the_review_shows_every_answer_in_its_colour_and_seal_sends_them_all() {
     let seal = d.find_layer("btn Seal").expect("Seal, on the review").clone();
     assert!(wire.calls().is_empty(), "nothing sent before Seal");
 
-    app.dispatch(seal.action.clone().expect("Seal acts"));
+    app.dispatch(seal.action.expect("Seal acts"));
     let sent = seals(&mut wire);
     assert_eq!(sent.len(), 1, "one Seal");
     let (text, draft) = sent[0].clone();
@@ -522,7 +522,7 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
     app.dispatch(BarAct::SealNext);
 
     let seal = dialog(&app).find_layer("btn Seal").expect("Seal").clone();
-    app.dispatch(seal.action.clone().unwrap());
+    app.dispatch(seal.action.unwrap());
     let answers = seals(&mut wire)[0].1.clone().unwrap().answers.unwrap();
     let said: Vec<_> = answers.iter().map(|a| (a.answer.as_str(), a.words.as_deref())).collect();
     assert_eq!(said, [("words", readings[1].as_str()), ("words", Some(LONG_WORDS))]);
@@ -546,7 +546,7 @@ fn a_seal_asks_for_a_git_note_only_when_ticked_and_only_for_itself() {
     let tick = bar(&app).find_layer("tick git note").expect("its tick").clone();
     assert!(tick.all_text().contains("to 3f2a91c in weft"), "{}", tick.all_text());
     assert_eq!(tick.aria_selected, Some(false));
-    app.dispatch(tick.action.clone().unwrap());
+    app.dispatch(tick.action.unwrap());
     assert_eq!(bar(&app).find_layer("tick git note").unwrap().aria_selected, Some(true));
     let asked = |app: &mut WeftDesktopApp, wire: &mut Wire| {
         app.dispatch(confirm("accepted", None));

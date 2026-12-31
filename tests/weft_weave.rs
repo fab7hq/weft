@@ -55,7 +55,7 @@ fn ask_is_refused_from_a_plain_shell_and_answered_from_the_leads_pane() {
     let cfg = dir.path().join("config.toml");
     std::fs::write(&cfg, "").unwrap();
     let world = weft::outside::Fixed::new().shared();
-    let (listening, read) = (socket.clone(), cfg.clone());
+    let (listening, read) = (socket.clone(), cfg);
     std::thread::spawn(move || {
         let _ = weft::server::Session::serve_in(&listening, &read, Some(harnesses), world);
     });

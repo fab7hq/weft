@@ -15,7 +15,7 @@ use super::{
 };
 use crate::turns::now_millis;
 
-pub struct Acp {
+pub(super) struct Acp {
     how: Headless,
     start: Start,
     own_model: Option<String>,
@@ -78,7 +78,7 @@ const INITIALIZE: u64 = 1;
 const SESSION: u64 = 2;
 
 impl Acp {
-    pub fn new(how: Headless, start: Start, own_model: Option<String>) -> Self {
+    pub(super) fn new(how: Headless, start: Start, own_model: Option<String>) -> Self {
         Acp {
             how,
             start,
@@ -153,7 +153,12 @@ impl Acp {
         }
         if let Some(error) = message.get("error") {
             let mut events = signed_out(message);
-            events.push(Event::Refused(refusal(error)));
+            let begins = matches!(call, INITIALIZE | SESSION) && self.session.is_none();
+            // Without a session it never works: it says why, and is over.
+            events.push(match begins && events.is_empty() {
+                true => Event::Gone(refusal(error)),
+                false => Event::Refused(refusal(error)),
+            });
             return Heard { events, send: Vec::new() };
         }
         let result = &message["result"];
@@ -553,7 +558,7 @@ fn stopped(why: &Value) -> End {
 }
 
 /// Its first answer says who is signed in, with no session opened.
-pub fn asks_account() -> Vec<Value> {
+pub(super) fn asks_account() -> Vec<Value> {
     let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
     vec![json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})]
 }

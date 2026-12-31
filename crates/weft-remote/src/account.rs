@@ -160,15 +160,6 @@ impl Account {
         }
     }
 
-    /// `DELETE /api/machine`: this machine leaves the account.
-    pub fn leave(&self, machine: &Machine) -> Result<(), String> {
-        let url = format!("{}/api/machine", self.service);
-        match self.json("DELETE", &url, Some(&machine.token), None)? {
-            (200 | 204, _) => Ok(()),
-            (status, said) => Err(format!("Fab7 did not remove it ({status}): {said}")),
-        }
-    }
-
     fn form(&self, url: &str, fields: &[(&str, &str)]) -> Result<(u16, Value), String> {
         let mut response = self
             .http

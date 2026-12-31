@@ -188,7 +188,6 @@ fn the_eval_view_shows_its_readers_steps_counted() {
         outputs: &[],
         planned: &planned,
         done: &[],
-        checks_running: &[],
     });
     let mut judge = PaneView::new(9, "claude".into());
     (judge.judge, judge.turn) = (Some("evl_3".into()), Some(Turn::Working));

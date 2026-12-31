@@ -115,6 +115,19 @@ fn a_reader_is_given_the_units_words_files_checks_and_gaps() {
     });
 }
 
+/// A command the person's message names is the agent's to run: an Eval runs
+/// nothing of the project's.
+#[test]
+fn an_eval_runs_no_command_of_the_project() {
+    eval_bench(|ws| {
+        std::fs::write(ws.root.join("Makefile"), "check:\n\ttouch ran-by-eval\n").unwrap();
+        let unit = worked(ws, "Add one.txt; `make check` passes.", &[("one.txt", "a line\n")]);
+        let id = review(ws, &unit);
+        take(ws, &id);
+        assert!(!ws.root.join("ran-by-eval").exists());
+    });
+}
+
 /// As [`list`], for the requirements task already handed out.
 fn list_again(ws: &Workspace, eval_id: &str, quotes: &[&str]) -> Option<String> {
     let task = format!("{eval_id}~q1");

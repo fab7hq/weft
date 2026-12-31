@@ -12,7 +12,7 @@ use crate::ui::{
 };
 
 /// How long ago `millis` was, said plainly.
-pub fn ago(millis: i64, now: i64) -> String {
+pub(super) fn ago(millis: i64, now: i64) -> String {
     let minutes = (now - millis).max(0) / 60_000;
     match minutes {
         0 => word("desktop.ago.now").to_string(),
@@ -124,25 +124,100 @@ fn turning_on(p: &crate::waiting::Progress, tunnel: &str) -> Element {
         .child(crate::waiting::steps(p, now, false))
 }
 
+/// What Remote's page says and offers where Remote stands now.
+struct Stage {
+    /// How it stands, beside the title, and its colour.
+    aside: (String, &'static str),
+    body: Vec<Element>,
+    left: Vec<Element>,
+    right: Vec<Element>,
+}
+
+/// Remote's page, from what `weft remote` last said.
 pub(super) fn render(props: &SheetProps) -> Element {
-    let view = props.links().find_map(|c| c.remote.as_ref());
+    let said = props.links().find_map(|c| c.remote.as_ref());
     // No view from a daemon that answered: Remote is not running. From none
     // yet, nothing is known.
     let heard = props.links().any(|c| c.is_connected());
-    let state = view.and_then(|v| v["state"].as_str()).unwrap_or(if heard { "off" } else { "" });
-    let s = |k: &str| view.and_then(|v| v[k].as_str()).unwrap_or_default().to_string();
-    let close = close_button();
-    let turn_off = || {
-        button(
-            "btn Turn off",
-            word("desktop.remote.turn_off"),
-            SheetAct::RemoteOff,
-            Tone::Quiet,
-            Size::Sheet,
-        )
+    let view = said.unwrap_or(&Value::Null);
+    let state = view["state"].as_str().unwrap_or(if heard { "off" } else { "" });
+    let stage = match state {
+        "off" => off(),
+        "choose" => choose(props, view),
+        "not_installed" => not_installed(view),
+        "signing_in" => signing_in(view),
+        "signed_out" => signed_out(view),
+        "on" => on(props, view),
+        "" => Stage {
+            aside: (word("web.link.connecting").to_string(), palette::MUTED),
+            body: Vec::new(),
+            left: Vec::new(),
+            right: vec![close_button()],
+        },
+        // What the daemon says while `weft remote` starts, or anything newer.
+        _ => Stage {
+            aside: (word("desktop.remote.starting").to_string(), palette::MUTED),
+            body: Vec::new(),
+            left: vec![turn_off()],
+            right: vec![close_button()],
+        },
     };
-    // Beside Turn off, while weft remote says there is another tunnel to use.
-    let change = view.is_some_and(|v| v["can_change_tunnel"] == true).then(|| {
+    let failed = s_of(view, "failed");
+    let body = sheet_body()
+        .children(under_way(props, view))
+        .children(stage.body)
+        .children((!failed.is_empty()).then(|| note(failed, palette::AMBER)))
+        .children((state != "on").then(|| tunnel_said(view)).flatten());
+    sheet(
+        "sheet Remote",
+        sheet_head(word("desktop.menu.remote_title"), Some(stage.aside)),
+        body,
+        sheet_foot(stage.left, stage.right),
+    )
+}
+
+/// What Remote is asked and still at, over the rest: asked of `weft remote`,
+/// said at once until what it says moves; then turning on, as the machine says
+/// it goes: its steps, each with its time, and the bar filled by the share
+/// done. Failed, why, until asked again.
+fn under_way(props: &SheetProps, view: &Value) -> Vec<Element> {
+    let job = props.machine_job("remote", None);
+    let runs = job.filter(|p| p.running());
+    let asked = (props.remote_asked && runs.is_none()).then(|| {
+        crate::waiting::busy_line(word("wait.asking"), palette::MUTED).layer("remote asked")
+    });
+    let goes = match runs {
+        Some(p) => {
+            let titles = [&view["tunnel_title"], &view["tunnel"]["title"]];
+            let named = titles.iter().filter_map(|t| t.as_str()).find(|t| !t.is_empty());
+            Some(turning_on(p, named.unwrap_or_default()))
+        }
+        None => job
+            .and_then(crate::waiting::Progress::failure)
+            .map(|why| crate::waiting::failed(why, None).layer("remote failed")),
+    };
+    asked.into_iter().chain(goes).collect()
+}
+
+/// Why the tunnel gives no address, if its program said something.
+fn tunnel_said(view: &Value) -> Option<Element> {
+    let why = s_of(view, "tunnel_why");
+    (!why.is_empty()).then(|| tunnel_why(&s_of(view, "tunnel_title"), &why))
+}
+
+fn turn_off() -> Element {
+    button(
+        "btn Turn off",
+        word("desktop.remote.turn_off"),
+        SheetAct::RemoteOff,
+        Tone::Quiet,
+        Size::Sheet,
+    )
+}
+
+/// Beside Turn off, while weft remote says there is another tunnel to use.
+fn change_tunnel(view: &Value) -> Option<Element> {
+    (view["can_change_tunnel"] == true).then(|| {
         button(
             "btn Change tunnel",
             word("desktop.remote.change_tunnel"),
@@ -150,259 +225,197 @@ pub(super) fn render(props: &SheetProps) -> Element {
             Tone::Plain,
             Size::Sheet,
         )
-    });
-    let mut body = sheet_body();
-    let (aside, (left, right)) = match state {
-        "off" => {
-            body = body.child(note(word("desktop.remote.off_what"), palette::MUTED));
-            let on = button(
-                "btn Turn on",
-                word("desktop.remote.turn_on"),
-                SheetAct::RemoteOn,
-                Tone::Primary,
-                Size::Sheet,
-            );
-            ((word("desktop.remote.off").to_string(), palette::MUTED), (vec![on], vec![close]))
-        }
-        "choose" => {
-            let tunnels = view.and_then(|v| v["tunnels"].as_array()).cloned().unwrap_or_default();
-            let first = tunnels.first().and_then(|t| t["id"].as_str());
-            let chosen = view.and_then(|v| v["chosen"].as_str());
-            let picked = props.remote_pick.or(chosen).or(first);
-            let rows = tunnels.iter().filter_map(|t| {
-                let (id, title) = (t["id"].as_str()?, t["title"].as_str()?);
-                let on = picked == Some(id);
-                let mut name = div().flex_1().flex_col().gap(2).child(
-                    div()
-                        .font_size(14)
-                        .font_weight(if on { 600 } else { 400 })
-                        .color(if on { palette::BLUE_BORDER } else { palette::TEXT })
-                        .text(title),
-                );
-                if let Some(note) = t["note"].as_str() {
-                    name = name.child(div().font_size(12).color(palette::MUTED).text(note));
-                }
-                let mut row = list_row()
-                    .layer(format!("tunnel {title}"))
-                    .gap(12)
-                    .pad(12, 16)
-                    .items_center()
-                    .on_click(SheetAct::RemotePick(id.to_string()))
-                    .child(name);
-                if let Some(url) = t["guide"].as_str() {
-                    row = row.child(guide_link(id, url, word("desktop.remote.guide")));
-                }
-                if on {
-                    row = row.bg(palette::SELECTED_BG).child(edge_bar(
-                        "left",
-                        3,
-                        palette::BLUE_BORDER,
-                    ));
-                }
-                Some(row)
-            });
-            body = body
-                .child(note(word("desktop.remote.choose_what"), palette::MUTED))
-                .child(row_list(rows.collect()));
-            let check = button(
-                "btn Check",
-                word("desktop.remote.check"),
-                SheetAct::RemoteUse,
-                Tone::Primary,
-                Size::Sheet,
-            );
-            (
-                (word("desktop.remote.choose").to_string(), palette::MUTED),
-                (vec![check], vec![close]),
-            )
-        }
-        "not_installed" => {
-            let tunnel = view.map(|v| v["tunnel"].clone()).unwrap_or_default();
-            let (id, program) = (s_of(&tunnel, "id"), s_of(&tunnel, "program"));
-            let title = tunnel["title"].as_str().unwrap_or(&program).to_string();
-            body = body.child(
-                div()
-                    .layer("not found")
-                    .self_stretch()
-                    .flex_col()
-                    .gap(6)
-                    .pad(10, 14)
-                    .bg(palette::AMBER_BG)
-                    .border(palette::AMBER_BORDER)
-                    .color(palette::AMBER)
-                    .font_size(13)
-                    .child(div().text(fill(
-                        "desktop.remote.not_found_what",
-                        &[("title", &title), ("program", &program)],
-                    )))
-                    .child(div().text(word("desktop.remote.not_found_then"))),
-            );
-            if let Some(url) = tunnel["guide"].as_str() {
-                let shown = format!("{} {}", word("desktop.remote.guide"), url);
-                body = body.child(guide_link(&id, url, &shown));
-            }
-            let check = button(
-                "btn Check",
-                word("desktop.remote.check"),
-                SheetAct::RemoteLook,
-                Tone::Primary,
-                Size::Sheet,
-            );
-            (
-                (word("desktop.remote.not_found").to_string(), palette::AMBER),
-                ([Some(check), change].into_iter().flatten().collect(), vec![turn_off(), close]),
-            )
-        }
-        "signing_in" => {
-            body = body
-                .child(note(
-                    fill("desktop.remote.enter_code", &[("url", &s("url"))]),
-                    palette::TEXT,
-                ))
-                .child(
-                    div()
-                        .layer("sign-in code")
-                        .pad(10, 16)
-                        .font_mono()
-                        .font_size(22)
-                        .font_weight(700)
-                        .bg(palette::SELECTED_BG)
-                        .border(palette::BLUE_BORDER)
-                        .text(s("code")),
-                );
-            let cancel = button(
-                "btn Cancel",
-                word("act.cancel"),
-                SheetAct::RemoteCancel,
-                Tone::Plain,
-                Size::Sheet,
-            );
-            (
-                (word("desktop.remote.signing_in").to_string(), palette::AMBER),
-                (vec![cancel], vec![close]),
-            )
-        }
-        "signed_out" => {
-            body = body.child(note(word("desktop.remote.signed_out_what"), palette::MUTED));
-            let sign_in = button(
-                "btn Sign in",
-                word("desktop.remote.sign_in"),
-                SheetAct::RemoteSignIn,
-                Tone::Primary,
-                Size::Sheet,
-            );
-            (
-                (word("desktop.remote.signed_out").to_string(), palette::MUTED),
-                (
-                    vec![sign_in],
-                    [Some(turn_off()), change, Some(close)].into_iter().flatten().collect(),
-                ),
-            )
-        }
-        "on" => {
-            body = body.child(note(
-                fill("desktop.remote.open_at", &[("login", &s("login"))]),
-                palette::TEXT,
-            ));
-            let up = s("tunnel") == "up";
-            body = body.child(if s("tunnel") == "late" {
-                let late = fill("desktop.remote.tunnel_late", &[("tunnel", &s("tunnel_title"))]);
-                note(late, palette::TEXT)
-            } else {
-                let tunnel = if up {
-                    fill("desktop.remote.tunnel_up", &[("address", &s("address"))])
-                } else {
-                    word("desktop.remote.tunnel_starting").to_string()
-                };
-                div().font_mono().font_size(12).color(palette::MUTED).text(tunnel)
-            });
-            if !s("tunnel_why").is_empty() {
-                body = body.child(tunnel_why(&s("tunnel_title"), &s("tunnel_why")));
-            }
-            if !s("note").is_empty() {
-                body = body.child(note(s("note"), palette::MUTED));
-            }
-            if !props.links().any(|c| c.start_at_login) {
-                body = body.child(
-                    div()
-                        .layer("start at login warning")
-                        .self_stretch()
-                        .flex_row()
-                        .gap(8)
-                        .pad(10, 14)
-                        .items_center()
-                        .bg(palette::AMBER_BG)
-                        .border(palette::AMBER_BORDER)
-                        .color(palette::AMBER)
-                        .font_size(13)
-                        .child(div().text("■"))
-                        .child(div().flex_1().text(word("desktop.remote.login_off")))
-                        .child(button(
-                            "btn Turn on Start at login",
-                            word("desktop.remote.login_on"),
-                            WindowAct::ToggleStartAtLogin,
-                            Tone::Warn,
-                            Size::Row,
-                        )),
-                );
-            }
-            let devices: Vec<Element> = view
-                .and_then(|v| v["devices"].as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(device_row)
-                .collect();
-            body = body.child(section_label(word("desktop.remote.devices")));
-            body = if devices.is_empty() {
-                body.child(note(word("desktop.remote.no_devices"), palette::MUTED))
-            } else {
-                body.child(row_list(devices))
-            };
-            let aside = if up {
-                (word("desktop.remote.on").to_string(), palette::TEAL)
-            } else {
-                (word("desktop.remote.starting").to_string(), palette::AMBER)
-            };
-            (aside, ([Some(turn_off()), change].into_iter().flatten().collect(), vec![close]))
-        }
-        "" => {
-            ((word("web.link.connecting").to_string(), palette::MUTED), (Vec::new(), vec![close]))
-        }
-        // What the daemon says while `weft remote` starts, or anything newer.
-        _ => (
-            (word("desktop.remote.starting").to_string(), palette::MUTED),
-            (vec![turn_off()], vec![close]),
-        ),
+    })
+}
+
+/// The button that goes on, in a page's foot.
+fn go_on(layer: &str, key: &str, act: SheetAct) -> Element {
+    button(layer, word(key), act, Tone::Primary, Size::Sheet)
+}
+
+fn off() -> Stage {
+    Stage {
+        aside: (word("desktop.remote.off").to_string(), palette::MUTED),
+        body: vec![note(word("desktop.remote.off_what"), palette::MUTED)],
+        left: vec![go_on("btn Turn on", "desktop.remote.turn_on", SheetAct::RemoteOn)],
+        right: vec![close_button()],
+    }
+}
+
+/// The tunnels to choose from: the one picked, else the one chosen until now,
+/// else the first.
+fn choose(props: &SheetProps, view: &Value) -> Stage {
+    let tunnels = view["tunnels"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let first = tunnels.first().and_then(|t| t["id"].as_str());
+    let picked = props.remote_pick.or(view["chosen"].as_str()).or(first);
+    let rows = tunnels.iter().filter_map(|t| tunnel_row(t, picked)).collect();
+    Stage {
+        aside: (word("desktop.remote.choose").to_string(), palette::MUTED),
+        body: vec![note(word("desktop.remote.choose_what"), palette::MUTED), row_list(rows)],
+        left: vec![go_on("btn Check", "desktop.remote.check", SheetAct::RemoteUse)],
+        right: vec![close_button()],
+    }
+}
+
+/// A tunnel to choose, with its guide.
+fn tunnel_row(t: &Value, picked: Option<&str>) -> Option<Element> {
+    let (id, title) = (t["id"].as_str()?, t["title"].as_str()?);
+    let on = picked == Some(id);
+    let mut name = div().flex_1().flex_col().gap(2).child(
+        div()
+            .font_size(14)
+            .font_weight(if on { 600 } else { 400 })
+            .color(if on { palette::BLUE_BORDER } else { palette::TEXT })
+            .text(title),
+    );
+    if let Some(note) = t["note"].as_str() {
+        name = name.child(div().font_size(12).color(palette::MUTED).text(note));
+    }
+    let mut row = list_row()
+        .layer(format!("tunnel {title}"))
+        .gap(12)
+        .pad(12, 16)
+        .items_center()
+        .on_click(SheetAct::RemotePick(id.to_string()))
+        .child(name);
+    if let Some(url) = t["guide"].as_str() {
+        row = row.child(guide_link(id, url, word("desktop.remote.guide")));
+    }
+    if on {
+        row = row.bg(palette::SELECTED_BG).child(edge_bar("left", 3, palette::BLUE_BORDER));
+    }
+    Some(row)
+}
+
+/// The tunnel's program is not on this machine: what it is, and its guide.
+fn not_installed(view: &Value) -> Stage {
+    let tunnel = &view["tunnel"];
+    let (id, program) = (s_of(tunnel, "id"), s_of(tunnel, "program"));
+    let title = tunnel["title"].as_str().unwrap_or(&program).to_string();
+    let missing = div()
+        .layer("not found")
+        .self_stretch()
+        .flex_col()
+        .gap(6)
+        .pad(10, 14)
+        .bg(palette::AMBER_BG)
+        .border(palette::AMBER_BORDER)
+        .color(palette::AMBER)
+        .font_size(13)
+        .child(div().text(fill(
+            "desktop.remote.not_found_what",
+            &[("title", &title), ("program", &program)],
+        )))
+        .child(div().text(word("desktop.remote.not_found_then")));
+    let guide = tunnel["guide"]
+        .as_str()
+        .map(|url| guide_link(&id, url, &format!("{} {}", word("desktop.remote.guide"), url)));
+    let check = go_on("btn Check", "desktop.remote.check", SheetAct::RemoteLook);
+    Stage {
+        aside: (word("desktop.remote.not_found").to_string(), palette::AMBER),
+        body: std::iter::once(missing).chain(guide).collect(),
+        left: std::iter::once(check).chain(change_tunnel(view)).collect(),
+        right: vec![turn_off(), close_button()],
+    }
+}
+
+/// The code to type where the person signs in.
+fn signing_in(view: &Value) -> Stage {
+    let code = div()
+        .layer("sign-in code")
+        .pad(10, 16)
+        .font_mono()
+        .font_size(22)
+        .font_weight(700)
+        .bg(palette::SELECTED_BG)
+        .border(palette::BLUE_BORDER)
+        .text(s_of(view, "code"));
+    let enter = fill("desktop.remote.enter_code", &[("url", &s_of(view, "url"))]);
+    let cancel =
+        button("btn Cancel", word("act.cancel"), SheetAct::RemoteCancel, Tone::Plain, Size::Sheet);
+    Stage {
+        aside: (word("desktop.remote.signing_in").to_string(), palette::AMBER),
+        body: vec![note(enter, palette::TEXT), code],
+        left: vec![cancel],
+        right: vec![close_button()],
+    }
+}
+
+fn signed_out(view: &Value) -> Stage {
+    let right = [Some(turn_off()), change_tunnel(view), Some(close_button())];
+    Stage {
+        aside: (word("desktop.remote.signed_out").to_string(), palette::MUTED),
+        body: vec![note(word("desktop.remote.signed_out_what"), palette::MUTED)],
+        left: vec![go_on("btn Sign in", "desktop.remote.sign_in", SheetAct::RemoteSignIn)],
+        right: right.into_iter().flatten().collect(),
+    }
+}
+
+/// Remote is on: where it opens, its tunnel, and the devices paired with it.
+fn on(props: &SheetProps, view: &Value) -> Stage {
+    let s = |k: &str| s_of(view, k);
+    let up = s("tunnel") == "up";
+    let tunnel = if s("tunnel") == "late" {
+        let late = fill("desktop.remote.tunnel_late", &[("tunnel", &s("tunnel_title"))]);
+        note(late, palette::TEXT)
+    } else {
+        let tunnel = if up {
+            fill("desktop.remote.tunnel_up", &[("address", &s("address"))])
+        } else {
+            word("desktop.remote.tunnel_starting").to_string()
+        };
+        div().font_mono().font_size(12).color(palette::MUTED).text(tunnel)
     };
-    if !s("failed").is_empty() {
-        body = body.child(note(s("failed"), palette::AMBER));
+    let mut body = vec![
+        note(fill("desktop.remote.open_at", &[("login", &s("login"))]), palette::TEXT),
+        tunnel,
+    ];
+    body.extend(tunnel_said(view));
+    if !s("note").is_empty() {
+        body.push(note(s("note"), palette::MUTED));
     }
-    if state != "on" && !s("tunnel_why").is_empty() {
-        body = body.child(tunnel_why(&s("tunnel_title"), &s("tunnel_why")));
+    if !props.links().any(|c| c.start_at_login) {
+        body.push(login_warning());
     }
-    // Turning on, as the machine says it goes: its steps, each with its time,
-    // and the bar filled by the share done. Failed, why, until asked again.
-    let job = props.machine_job("remote", None);
-    let tunnel = Some(s("tunnel_title"))
-        .filter(|t| !t.is_empty())
-        .or_else(|| view.and_then(|v| v["tunnel"]["title"].as_str()).map(str::to_string))
-        .unwrap_or_default();
-    if let Some(p) = job.filter(|p| p.running()) {
-        body.children.insert(0, turning_on(p, &tunnel));
-    } else if let Some(why) = job.and_then(crate::waiting::Progress::failure) {
-        body.children.insert(0, crate::waiting::failed(why, None).layer("remote failed"));
-    }
-    // Asked of `weft remote`: said at once, until what it says moves.
-    if props.remote_asked && !job.is_some_and(crate::waiting::Progress::running) {
-        body.children.insert(
-            0,
-            crate::waiting::busy_line(word("wait.asking"), palette::MUTED).layer("remote asked"),
-        );
-    }
-    sheet(
-        "sheet Remote",
-        sheet_head(word("desktop.menu.remote_title"), Some(aside)),
+    let devices: Vec<Element> =
+        view["devices"].as_array().into_iter().flatten().filter_map(device_row).collect();
+    body.push(section_label(word("desktop.remote.devices")));
+    body.push(match devices.is_empty() {
+        true => note(word("desktop.remote.no_devices"), palette::MUTED),
+        false => row_list(devices),
+    });
+    Stage {
+        aside: match up {
+            true => (word("desktop.remote.on").to_string(), palette::TEAL),
+            false => (word("desktop.remote.starting").to_string(), palette::AMBER),
+        },
         body,
-        sheet_foot(left, right),
-    )
+        left: std::iter::once(turn_off()).chain(change_tunnel(view)).collect(),
+        right: vec![close_button()],
+    }
+}
+
+/// Weft does not start at login, so neither does Remote; and the button that
+/// makes it.
+fn login_warning() -> Element {
+    div()
+        .layer("start at login warning")
+        .self_stretch()
+        .flex_row()
+        .gap(8)
+        .pad(10, 14)
+        .items_center()
+        .bg(palette::AMBER_BG)
+        .border(palette::AMBER_BORDER)
+        .color(palette::AMBER)
+        .font_size(13)
+        .child(div().text("■"))
+        .child(div().flex_1().text(word("desktop.remote.login_off")))
+        .child(button(
+            "btn Turn on Start at login",
+            word("desktop.remote.login_on"),
+            WindowAct::ToggleStartAtLogin,
+            Tone::Warn,
+            Size::Row,
+        ))
 }

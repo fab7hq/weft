@@ -1,6 +1,8 @@
 //! The `ringframe` binary: what Eval's judges call, and the commands that
 //! inspect the record.
 
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 use std::io::Write;
 
 fn main() -> std::process::ExitCode {

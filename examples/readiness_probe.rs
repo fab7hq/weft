@@ -18,13 +18,12 @@ fn main() {
         let found = h.on_path();
         let (state, version) = readiness::look(&machine, h);
         println!(
-            "\n{:<12} on PATH {:<5} config {}\n             {:?} · rf {}{}",
+            "\n{:<12} on PATH {:<5} config {}\n             {:?} · rf {}",
             h.name,
             found,
             h.config_home().display(),
             state,
             version.as_deref().unwrap_or("?"),
-            state.say(&h.name).map(|s| format!("  — {s}")).unwrap_or_default()
         );
     }
 }

@@ -235,18 +235,29 @@ fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Ele
                 .child(span(it.sure.clone()).color(palette::DIM)),
         );
     }
-    if let Some(q) = &it.said {
-        let said = fill("eval_view.agent_said", &[("quote", q)]);
-        let n = said.len();
-        let italic =
-            crate::gpui::Run { italic: true, color: Some(palette::MUTED), ..Default::default() };
-        pane = pane.child(
-            div().layer("agent said").self_stretch().child(rich(said, vec![(0..n, italic)])),
-        );
-    }
+    pane = pane.children(it.said.as_deref().map(agent_said));
     if let Some(check) = &it.check {
         pane = pane.child(note(check.clone(), palette::MUTED).font_size(14));
     }
+    pane = pane.child(detail_links(project, it, reads_open, quotes));
+    if reads_open {
+        pane = pane.child(reads_of(it));
+    }
+    pane
+}
+
+/// The agent's own words on it, in quotes.
+fn agent_said(q: &str) -> Element {
+    let said = fill("eval_view.agent_said", &[("quote", q)]);
+    let n = said.len();
+    let italic =
+        crate::gpui::Run { italic: true, color: Some(palette::MUTED), ..Default::default() };
+    div().layer("agent said").self_stretch().child(rich(said, vec![(0..n, italic)]))
+}
+
+/// What the item leads to: its words quoted, the lines it is about, and what
+/// each reading said.
+fn detail_links(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Element {
     let mut links = div().flex_row().gap(24).font_size(13).style("line-height", "18px");
     if quotes {
         let quote = SheetAct::Quote { project: project.to_path_buf(), words: it.big.clone() };
@@ -281,24 +292,25 @@ fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Ele
                 .text(format!("{} {arrow}", word("eval_view.reads"))),
         );
     }
-    pane = pane.child(links);
-    if reads_open {
-        let mut reads = div().layer("reads").self_stretch().flex_col();
-        for r in &it.reads {
-            let who = format!("{} · ", r.who);
-            let n = who.len();
-            let faint = crate::gpui::Run { color: Some(palette::DIM), ..Default::default() };
-            reads = reads.child(
-                div()
-                    .self_stretch()
-                    .pad(10, 0)
-                    .border_top(palette::LINE)
-                    .child(rich(format!("{who}{}", r.said), vec![(0..n, faint)])),
-            );
-        }
-        pane = pane.child(reads);
+    links
+}
+
+/// What each reading said of the item.
+fn reads_of(it: &Item) -> Element {
+    let mut reads = div().layer("reads").self_stretch().flex_col();
+    for r in &it.reads {
+        let who = format!("{} · ", r.who);
+        let n = who.len();
+        let faint = crate::gpui::Run { color: Some(palette::DIM), ..Default::default() };
+        reads = reads.child(
+            div()
+                .self_stretch()
+                .pad(10, 0)
+                .border_top(palette::LINE)
+                .child(rich(format!("{who}{}", r.said), vec![(0..n, faint)])),
+        );
     }
-    pane
+    reads
 }
 
 /// The checks a change took out, as its lines.
@@ -346,7 +358,6 @@ fn failed_pane(failed: &eval_view::Failed) -> Element {
         .children(failed.said.iter().map(|l| note(l.clone(), palette::MUTED).font_size(14)))
 }
 
-/// The lines that show an item, the ones a reading quoted brighter.
 /// One change's lines as read through the daemon: its text, still coming,
 /// or why it could not be read.
 enum Lines {
@@ -356,6 +367,7 @@ enum Lines {
     Unread,
 }
 
+/// The lines that show an item, the ones a reading quoted brighter.
 fn lines_pane(
     project: &Path,
     eval: &str,
@@ -542,9 +554,6 @@ fn progress_pane(
                 .text(said),
         );
     }
-    for t in &p.tests {
-        more = more.child(div().color(palette::DIM).text(t.clone()));
-    }
     div()
         .layer("eval progress")
         .flex_1()
@@ -577,7 +586,6 @@ pub(super) fn render_opening(
             key: String::new(),
         }],
         note: String::new(),
-        tests: Vec::new(),
         reads: (0, 0),
     };
     let head = Head {

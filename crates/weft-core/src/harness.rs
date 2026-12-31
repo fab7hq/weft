@@ -375,13 +375,6 @@ impl Harnesses {
         self.0.iter().find(|h| h.name == name)
     }
 
-    /// The harness a command line starts, by its program name. `weft .
-    /// "<program> --its --own --args"` names a harness the way a person would.
-    pub fn for_program(&self, program: &str) -> Option<&Harness> {
-        let file = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-        self.0.iter().find(|h| file(&h.program) == file(program))
-    }
-
     /// Each harness's program where the person said it is, for those they
     /// named: everything that runs it, runs it from there.
     pub fn with_programs(mut self, program: impl Fn(&str) -> Option<String>) -> Self {
@@ -395,16 +388,6 @@ impl Harnesses {
 
     pub fn iter(&self) -> impl Iterator<Item = &Harness> {
         self.0.iter()
-    }
-
-    /// The names a person reads, for a sentence: "A or B".
-    pub fn titles(&self) -> String {
-        let t: Vec<&str> = self.0.iter().map(|h| h.title.as_str()).collect();
-        match t.as_slice() {
-            [] => "a harness Weft has a harness file for".into(),
-            [one] => (*one).into(),
-            [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
-        }
     }
 }
 
@@ -567,7 +550,6 @@ mod tests {
         let all = Harnesses(vec![h]).with_programs(|_| Some("/opt/launcher".into()));
         let moved = all.find("via").unwrap();
         assert_eq!(moved.program, "/opt/launcher");
-        assert!(all.for_program("launcher").is_some(), "named by its program, not its args");
 
         let plain = Harness::of("codex", &file("codex")).unwrap();
         assert!(plain.args.is_empty(), "absent means none");
@@ -582,18 +564,6 @@ mod tests {
         assert_eq!(all.find("claude-code").map(|h| h.program.as_str()), Some("claude"));
         assert_eq!(all.find("codex").map(|h| h.title.as_str()), Some("Codex"));
         assert!(all.find("aider").is_none(), "nothing without a file");
-        assert_eq!(all.titles(), "Claude Code or Codex");
-    }
-
-    #[test]
-    fn a_command_line_names_its_harness_the_way_a_person_would() {
-        let all = harnesses();
-        assert_eq!(all.for_program("claude").map(|h| h.name.as_str()), Some("claude-code"));
-        assert_eq!(
-            all.for_program("/opt/homebrew/bin/codex").map(|h| h.name.as_str()),
-            Some("codex")
-        );
-        assert!(all.for_program("bash").is_none());
     }
 
     #[test]
@@ -645,7 +615,7 @@ mod tests {
         assert_eq!(h.config_env, None);
         let home = PathBuf::from("/home/someone");
         assert_eq!(
-            h.config_home_from(Some("/set".into()), home.clone()),
+            h.config_home_from(Some("/set".into()), home),
             PathBuf::from("/home/someone/.elsewhere/agent"),
             "no variable, so nothing set moves it"
         );
@@ -691,10 +661,10 @@ mod tests {
         ];
         let (all, unread) = Harnesses::read(files);
         assert!(unread.is_empty());
-        let h = all.for_program("zed-agent").expect("offered");
+        let h = all.find("zed-agent").expect("offered");
         assert_eq!(h.name, "zed-agent", "named by its file");
         assert_eq!(h.resume, ["--thread"]);
-        assert_eq!(all.titles(), "Claude Code or Zed Agent");
+        assert_eq!(h.title, "Zed Agent");
     }
 
     /// A harness file that is missing, broken or short of a field leaves the

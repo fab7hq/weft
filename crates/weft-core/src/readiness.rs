@@ -35,34 +35,6 @@ impl Readiness {
     pub fn is_ready(self) -> bool {
         self == Readiness::Ready
     }
-
-    /// Whether offering to set this up would make sense.
-    pub fn can_be_set_up(self) -> bool {
-        matches!(self, Readiness::Missing(Gap::Marketplace | Gap::Plugin))
-    }
-
-    /// Readiness as the daemon words it; anything else is `Unknown`.
-    pub fn of_word(word: Option<&str>) -> Self {
-        match word {
-            Some("ready") => Readiness::Ready,
-            Some("no_marketplace") => Readiness::Missing(Gap::Marketplace),
-            Some("no_plugin") => Readiness::Missing(Gap::Plugin),
-            _ => Readiness::Unknown,
-        }
-    }
-
-    /// One sentence, in plain words, naming the harness it is about.
-    pub fn say(self, harness: &str) -> Option<String> {
-        match self {
-            Readiness::Ready => None,
-            Readiness::Missing(Gap::Marketplace | Gap::Plugin) => {
-                Some(format!("{harness} is not set up for RingFrame."))
-            }
-            Readiness::Unknown => {
-                Some(format!("Weft could not ask {harness} whether it is set up."))
-            }
-        }
-    }
 }
 
 /// What a harness's plugin listing says, read the way its harness file says
@@ -369,23 +341,5 @@ mod tests {
             None,
             "a harness with marketplaces and no `want` still names it `rf@fab7`"
         );
-    }
-
-    #[test]
-    fn each_state_says_a_different_thing_and_names_its_harness() {
-        assert_eq!(Readiness::Ready.say("codex"), None);
-        assert_eq!(
-            Readiness::Missing(Gap::Plugin).say("codex").as_deref(),
-            Some("codex is not set up for RingFrame.")
-        );
-        assert!(Readiness::Unknown.say("codex").unwrap().contains("could not ask"));
-    }
-
-    #[test]
-    fn only_what_weft_may_install_is_offered() {
-        assert!(Readiness::Missing(Gap::Plugin).can_be_set_up());
-        assert!(Readiness::Missing(Gap::Marketplace).can_be_set_up());
-        assert!(!Readiness::Unknown.can_be_set_up(), "nothing to offer for an unanswered question");
-        assert!(!Readiness::Ready.can_be_set_up());
     }
 }

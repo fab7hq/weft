@@ -139,138 +139,139 @@ pub struct Record {
 
 /// Read the Evals and the Seals out of a ledger's events.
 pub fn record(events: &[Value]) -> Record {
-    let text =
-        |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    let asks = |data: &Value| -> Vec<String> {
-        data.pointer("/basis/asks")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
-    };
     let mut out = Record::default();
     for e in events {
         let (id, data) = (text(e, "id"), e.get("data").unwrap_or(&Value::Null));
-        let kind = e.get("type").and_then(Value::as_str).unwrap_or_default();
-        if kind == "eval.opened" {
-            let gone = e
-                .get("links")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|l| l.get("rel").and_then(Value::as_str) == Some("supersedes"))
-                .filter_map(|l| l.get("id").and_then(Value::as_str));
-            for old in gone {
-                if let Some(v) = out.evals.iter_mut().find(|v| v.id == old) {
-                    v.superseded = true;
-                }
-            }
-        }
-        match kind {
-            "eval.opened" if !out.evals.iter().any(|v| v.id == id) => out.evals.push(Eval {
-                n: out.evals.len() + 1,
-                opened_at: text(e, "time"),
-                asks: asks(data),
-                report: None,
-                judged_by: None,
-                completed_at: None,
-                voided: false,
-                superseded: false,
-                not_read: data
-                    .get("not_read")
-                    .and_then(|n| serde_json::from_value(n.clone()).ok())
-                    .unwrap_or_default(),
-                of: Of::read(data),
-                files: data["files"].as_u64().unwrap_or(0) as usize,
-                voided_at: None,
-                failed_at: None,
-                listed: None,
-                id,
-            }),
-            "eval.completed" => {
-                // One whose opening is not on record still counts, numbered here.
-                if !out.evals.iter().any(|v| v.id == id) {
-                    out.evals.push(Eval {
-                        id: id.clone(),
-                        n: out.evals.len() + 1,
-                        opened_at: text(e, "time"),
-                        asks: asks(data),
-                        report: None,
-                        judged_by: None,
-                        completed_at: None,
-                        voided: false,
-                        superseded: false,
-                        not_read: Vec::new(),
-                        of: Of::read(data),
-                        files: 0,
-                        voided_at: None,
-                        failed_at: None,
-                        listed: None,
-                    });
-                }
-                let Some(v) = out.evals.iter_mut().find(|v| v.id == id) else { continue };
-                let Some(report) = Report::of(data) else {
-                    continue;
-                };
-                let covers = asks(data);
-                if !covers.is_empty() {
-                    v.asks = covers;
-                }
-                v.report = Some(report);
-                v.judged_by = data.get("judged_by").and_then(Value::as_str).map(str::to_string);
-                v.completed_at = Some(text(e, "time"));
-            }
+        match e.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "eval.opened" => out.opened(id, e, data),
+            "eval.completed" => out.completed(id, e, data),
             "eval.voided" => {
-                if let Some(v) = out.evals.iter_mut().find(|v| v.id == id) {
+                if let Some(v) = out.eval_mut(&id) {
                     (v.voided, v.voided_at) = (true, Some(text(e, "time")));
                 }
             }
             "eval.failed" => {
-                if let Some(v) = out.evals.iter_mut().find(|v| v.id == id) {
+                if let Some(v) = out.eval_mut(&id) {
                     v.failed_at = Some(text(e, "time"));
                 }
             }
-            "seal.created" => {
-                let actor = e.get("actor").unwrap_or(&Value::Null);
-                let by = if actor.get("kind").and_then(Value::as_str) == Some("human") {
-                    "you".to_string()
-                } else {
-                    text(actor, "id")
-                };
-                // Its links name each Ask it closed and the Eval it seals,
-                // all as `seals`: the Eval is the one that is an Eval.
-                let eval = e
-                    .get("links")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|l| l.get("rel").and_then(Value::as_str) == Some("seals"))
-                    .filter_map(|l| l.get("id").and_then(Value::as_str))
-                    .find(|l| out.evals.iter().any(|v| v.id == *l))
-                    .map(str::to_string);
-                out.seals.push(Seal {
-                    n: out.seals.len() + 1,
-                    at: text(e, "time"),
-                    disposition: text(data, "disposition"),
-                    by,
-                    eval,
-                    reason: data.get("reason").and_then(Value::as_str).map(str::to_string),
-                    id,
-                });
-            }
+            "seal.created" => out.sealed(id, e, data),
             _ => {}
         }
     }
     out
 }
 
+/// A text field; empty when there is none.
+fn text(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// The Asks an event's basis names.
+fn asks(data: &Value) -> Vec<String> {
+    data.pointer("/basis/asks")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// The records an event's links name as `rel`.
+fn linked<'a>(e: &'a Value, rel: &'a str) -> impl Iterator<Item = &'a str> {
+    e.get("links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |l| l.get("rel").and_then(Value::as_str) == Some(rel))
+        .filter_map(|l| l.get("id").and_then(Value::as_str))
+}
+
+/// What the events say, one function per event that says more than a time.
 impl Record {
-    /// The last Seal on an Eval of this unit.
-    pub fn seal_of(&self, unit: &str) -> Option<&Seal> {
-        let of = |e: &&Eval| e.of.as_ref().is_some_and(|of| of.unit == unit);
-        let evals: Vec<&str> = self.evals.iter().filter(of).map(|e| e.id.as_str()).collect();
-        self.seals.iter().rfind(|s| s.eval.as_deref().is_some_and(|e| evals.contains(&e)))
+    /// The Eval with this id, to be changed.
+    fn eval_mut(&mut self, id: &str) -> Option<&mut Eval> {
+        self.evals.iter_mut().find(|v| v.id == id)
     }
 
+    /// The next Eval, as an event over its basis starts it.
+    fn next_eval(&self, id: String, e: &Value, data: &Value) -> Eval {
+        Eval {
+            id,
+            n: self.evals.len() + 1,
+            opened_at: text(e, "time"),
+            asks: asks(data),
+            report: None,
+            judged_by: None,
+            completed_at: None,
+            voided: false,
+            superseded: false,
+            not_read: Vec::new(),
+            of: Of::read(data),
+            files: 0,
+            voided_at: None,
+            failed_at: None,
+            listed: None,
+        }
+    }
+
+    /// An Eval opened. It supersedes the ones its links name.
+    fn opened(&mut self, id: String, e: &Value, data: &Value) {
+        for old in linked(e, "supersedes") {
+            if let Some(v) = self.eval_mut(old) {
+                v.superseded = true;
+            }
+        }
+        if self.eval_mut(&id).is_some() {
+            return;
+        }
+        let not_read = data.get("not_read").and_then(|n| serde_json::from_value(n.clone()).ok());
+        self.evals.push(Eval {
+            not_read: not_read.unwrap_or_default(),
+            files: data["files"].as_u64().unwrap_or(0) as usize,
+            ..self.next_eval(id, e, data)
+        });
+    }
+
+    /// An Eval completed: its report, and the Asks it covers in the end.
+    fn completed(&mut self, id: String, e: &Value, data: &Value) {
+        // One whose opening is not on record still counts, numbered here.
+        if self.eval_mut(&id).is_none() {
+            self.evals.push(self.next_eval(id.clone(), e, data));
+        }
+        let (Some(v), Some(report)) = (self.eval_mut(&id), Report::of(data)) else { return };
+        let covers = asks(data);
+        if !covers.is_empty() {
+            v.asks = covers;
+        }
+        v.report = Some(report);
+        v.judged_by = data.get("judged_by").and_then(Value::as_str).map(str::to_string);
+        v.completed_at = Some(text(e, "time"));
+    }
+
+    /// A Seal: who decided, what, and over which Eval.
+    fn sealed(&mut self, id: String, e: &Value, data: &Value) {
+        let actor = e.get("actor").unwrap_or(&Value::Null);
+        let by = if actor.get("kind").and_then(Value::as_str) == Some("human") {
+            "you".to_string()
+        } else {
+            text(actor, "id")
+        };
+        // Its links name each Ask it closed and the Eval it seals,
+        // all as `seals`: the Eval is the one that is an Eval.
+        let eval =
+            linked(e, "seals").find(|l| self.evals.iter().any(|v| v.id == *l)).map(str::to_string);
+        self.seals.push(Seal {
+            n: self.seals.len() + 1,
+            at: text(e, "time"),
+            disposition: text(data, "disposition"),
+            by,
+            eval,
+            reason: data.get("reason").and_then(Value::as_str).map(str::to_string),
+            id,
+        });
+    }
+}
+
+impl Record {
     /// The newest Eval of this unit that was not withdrawn.
     pub fn eval_of(&self, unit: &str) -> Option<&Eval> {
         let of = |e: &&Eval| e.of.as_ref().is_some_and(|of| of.unit == unit);

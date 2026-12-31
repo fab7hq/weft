@@ -3,12 +3,13 @@
 
 use std::path::Path;
 
+use weft_core::offers::Crumb;
 use weft_core::tree::Word;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use crate::action::{SheetAct, TreeAct};
-use crate::daemon::Then;
+use crate::daemon::{ProjectClient, Then};
 use crate::gpui::{Element, div, palette};
 use crate::ui::{close_button, note, sheet, sheet_body, sheet_foot, sheet_head};
 
@@ -33,6 +34,11 @@ fn link(text: String, action: impl Into<crate::action::Action>, colour: &str) ->
     div().on_click(action).font_size(12).color(colour).text(text)
 }
 
+fn dim(t: &str) -> Element {
+    div().font_size(12).color(palette::DIM).text(t)
+}
+
+/// The page of one Ask: where it stands, its session, and its words.
 pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Element {
     let client = props.client(project);
     let Some((c, unit)) =
@@ -59,9 +65,43 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
         c.zone,
     );
 
-    // Where it stands: `› Eval N verdict › Seal M`, or `› not evaluated yet`.
-    let dim = |t: &str| div().font_size(12).color(palette::DIM).text(t);
-    let mut crumb = div()
+    let mut body = sheet_body().child(stands(project, unit_id, &d.crumb));
+    if !d.ask.aside.is_empty() {
+        body = body.child(note(format!("{} · {}", d.ask.state, d.ask.aside), palette::MUTED));
+    }
+    let session = match (&d.session, unit.session_ref.as_deref()) {
+        (Some(s), _) => Some((s.harness.clone(), s.session.clone())),
+        (None, Some(sid)) => Some((unit.harness.clone(), sid.to_string())),
+        (None, None) => None,
+    };
+    let typed = source
+        .map(|text| boxed(text, 14, palette::TEXT))
+        .or_else(|| pending(c, Then::Source { unit: unit_id.to_string() }));
+    let composed = prompt
+        .map(|text| boxed(text, 13, palette::MUTED))
+        .or_else(|| pending(c, Then::Wording { unit: unit_id.to_string() }));
+    let part = |name: &str, el: Option<Element>| el.map(|el| [dim(name), el]);
+    let body = body
+        .child(dim(word("web.detail.its_session")))
+        .child(session_link(project, session))
+        .children(part(word("web.detail.as_typed"), typed).into_iter().flatten())
+        .children(
+            part(&fill("desktop.work.composed", &[("harness", &unit.harness)]), composed)
+                .into_iter()
+                .flatten(),
+        );
+
+    sheet(
+        "sheet WorkDetail",
+        sheet_head(d.title, Some((Word::of(unit).say().to_string(), palette::MUTED))),
+        body,
+        sheet_foot(Vec::new(), vec![close_button()]),
+    )
+}
+
+/// Where it stands: `› Eval N verdict › Seal M`, or `› not evaluated yet`.
+fn stands(project: &Path, unit_id: &str, at: &Crumb) -> Element {
+    let crumb = div()
         .self_stretch()
         .flex_row()
         .gap(8)
@@ -71,17 +111,17 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
         .border(palette::LINE)
         .child(dim(unit_id))
         .child(dim("›"));
-    match &d.crumb.eval {
+    match &at.eval {
         Some(ev) => {
             let said = ev.report.map_or_else(|| word("tree.judging").to_string(), |r| r.plain());
-            crumb = crumb
+            crumb
                 .child(link(
                     format!("{} · {said}", fill("tree.eval", &[("n", &ev.n.to_string())])),
                     SheetAct::EvalView { project: project.to_path_buf(), eval: ev.eval.clone() },
                     palette::BLUE_BORDER,
                 ))
                 .child(dim("›"))
-                .child(match &d.crumb.seal {
+                .child(match &at.seal {
                     Some(sl) => link(
                         fill("tree.seal", &[("n", &sl.n.to_string())]),
                         TreeAct::SelectSeal {
@@ -91,26 +131,17 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
                         palette::TEAL,
                     ),
                     None => div().font_size(12).color(palette::MUTED).text(word("tree.not_sealed")),
-                });
+                })
         }
-        None => {
-            crumb = crumb.child(
-                div().font_size(12).color(palette::MUTED).text(word("web.detail.not_evaluated")),
-            )
-        }
+        None => crumb.child(
+            div().font_size(12).color(palette::MUTED).text(word("web.detail.not_evaluated")),
+        ),
     }
+}
 
-    let mut body = sheet_body().child(crumb);
-    if !d.ask.aside.is_empty() {
-        body = body.child(note(format!("{} · {}", d.ask.state, d.ask.aside), palette::MUTED));
-    }
-    body = body.child(dim(word("web.detail.its_session")));
-    let session = match (&d.session, unit.session_ref.as_deref()) {
-        (Some(s), _) => Some((s.harness.clone(), s.session.clone())),
-        (None, Some(sid)) => Some((unit.harness.clone(), sid.to_string())),
-        (None, None) => None,
-    };
-    body = body.child(match session {
+/// The session it was asked in, which a click opens.
+fn session_link(project: &Path, session: Option<(String, String)>) -> Element {
+    match session {
         Some((harness, sid)) => div()
             .on_click(crate::action::SheetAct::OpenAgent(Box::new(
                 TreeAct::SelectAgent {
@@ -124,43 +155,16 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
             .color(palette::BLUE_BORDER)
             .text(format!("{harness} · {sid} ›")),
         None => div().font_size(14).color(palette::MUTED).text(word("desktop.work.no_session")),
-    });
-    // Each read: what it holds, lines that breathe while it comes, or why
-    // it could not be read.
-    let pending = |then: Then| -> Option<Element> {
-        if c.owes(&then) {
-            return Some(crate::waiting::loading(&[480, 560, 320]));
-        }
-        let why = c.refused.get(&then)?;
-        let again = SheetAct::TryAgain { project: project.to_path_buf(), then: then.clone() };
-        Some(crate::waiting::failed(crate::waiting::could_not_read(why), Some(again.into())))
-    };
-    let source_then = Then::Source { unit: unit_id.to_string() };
-    match source {
-        Some(text) => {
-            body =
-                body.child(dim(word("web.detail.as_typed"))).child(boxed(text, 14, palette::TEXT))
-        }
-        None => {
-            if let Some(el) = pending(source_then) {
-                body = body.child(dim(word("web.detail.as_typed"))).child(el);
-            }
-        }
     }
-    let composed = fill("desktop.work.composed", &[("harness", &unit.harness)]);
-    match prompt {
-        Some(text) => body = body.child(dim(&composed)).child(boxed(text, 13, palette::MUTED)),
-        None => {
-            if let Some(el) = pending(Then::Wording { unit: unit_id.to_string() }) {
-                body = body.child(dim(&composed)).child(el);
-            }
-        }
-    }
+}
 
-    sheet(
-        "sheet WorkDetail",
-        sheet_head(d.title.clone(), Some((Word::of(unit).say().to_string(), palette::MUTED))),
-        body,
-        sheet_foot(Vec::new(), vec![close_button()]),
-    )
+/// A read that has not come: lines that breathe while it comes, or why it
+/// could not be read.
+fn pending(c: &ProjectClient, then: Then) -> Option<Element> {
+    if c.owes(&then) {
+        return Some(crate::waiting::loading(&[480, 560, 320]));
+    }
+    let why = c.refused.get(&then)?;
+    let again = SheetAct::TryAgain { project: c.root.clone(), then };
+    Some(crate::waiting::failed(crate::waiting::could_not_read(why), Some(again.into())))
 }

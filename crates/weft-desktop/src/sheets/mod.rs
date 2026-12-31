@@ -144,7 +144,6 @@ impl SheetProps<'_> {
     }
 }
 
-/// The open sheet; a stage opened from other Details leads back to them.
 /// `‹` and the name of the page it goes back to, above what was opened.
 pub fn back_line(layer: &str, name: &str, back: crate::action::SheetAct) -> Element {
     crate::gpui::div()
@@ -161,6 +160,7 @@ pub fn back_line(layer: &str, name: &str, back: crate::action::SheetAct) -> Elem
         .text(format!("‹ {name}"))
 }
 
+/// The open sheet; a stage opened from other Details leads back to them.
 pub fn render_sheet(props: &SheetProps) -> Element {
     let sheet = sheet_of(props);
     let leads_back = matches!(

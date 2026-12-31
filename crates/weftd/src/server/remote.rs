@@ -66,7 +66,7 @@ impl Session {
             ];
             let job = self.jobs.begin("remote", Default::default(), None, Some(asked), steps);
             job.now(STARTING);
-            self.supervisor.turning_on = Some((job, false));
+            self.supervisor.turning_on = Some((job.waiting(), false));
         }
         let publisher = self.clients.remote.as_ref().map(|(to, _)| *to);
         if on {

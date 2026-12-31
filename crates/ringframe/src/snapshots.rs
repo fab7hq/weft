@@ -121,25 +121,18 @@ fn at_commit_in(base: &Path, root: &Path, commit: &str, eval: &str) -> Result<Pa
 }
 
 fn unpack(root: &Path, commit: &str, into: &Path) -> Result<(), String> {
-    let mut archive = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["archive", "--format=tar", commit])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(io)?;
-    let out = archive.stdout.take().ok_or("git archive gave no output")?;
-    let tar = Command::new("tar")
-        .arg("-x")
-        .arg("-C")
-        .arg(into)
-        .stdin(out)
-        .stderr(Stdio::null())
-        .status()
-        .map_err(io)?;
-    let git = archive.wait().map_err(io)?;
-    if git.success() && tar.success() {
+    // Through an index of its own, not an archive, which leaves out what the
+    // repository keeps from its exports.
+    let index = into.with_extension("index");
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(root).env("GIT_INDEX_FILE", &index).args(args);
+        git.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    };
+    let prefix = format!("--prefix={}/", into.display());
+    let done = git(&["read-tree", commit]) && git(&["checkout-index", "-a", &prefix]);
+    let _ = std::fs::remove_file(&index);
+    if done {
         Ok(())
     } else {
         Err(format!("{commit} could not be unpacked from {}", root.display()))
@@ -287,6 +280,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(a.join("src/a.rs")).unwrap(), "one\n");
         assert!(std::fs::write(a.join("src/a.rs"), "x").is_err(), "read-only");
         assert!(!a.starts_with(root), "outside the repository");
+    }
+
+    #[test]
+    fn a_snapshot_has_the_files_the_repository_keeps_from_its_exports() {
+        let dir = repo();
+        let root = dir.path();
+        let ws = ws_for(root);
+        let cache = tmp_dir();
+        let tests = ("tests/a.rs", Some("fn a() {}\n"));
+        let one = commit(root, &[(".gitattributes", Some("tests export-ignore\n")), tests], "one");
+        let kept = at_commit_in(&cache_in(cache.path(), &ws), root, &one, "ev_1").unwrap();
+        assert_eq!(std::fs::read_to_string(kept.join("tests/a.rs")).unwrap(), "fn a() {}\n");
     }
 
     #[test]

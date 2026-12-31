@@ -506,35 +506,9 @@ impl Config {
     /// The file's tables, keeping what Weft knows and reporting the rest.
     fn tables(&mut self, t: &Map<String, Value>, known: &[&str]) {
         for (key, value) in t {
-            let here = key.clone();
             match (key.as_str(), value) {
-                ("routing", Value::Object(acts)) => {
-                    for (act, name) in acts {
-                        let path = format!("{here}.{act}");
-                        if !ACTS.contains(&act.as_str()) {
-                            self.ignored.push(path);
-                        } else if let Some(h) = harness(name, &path, known, self) {
-                            self.routing.insert(act.clone(), Value::from(h));
-                        }
-                    }
-                }
-                ("eval", Value::Object(stages)) => {
-                    for (stage, body) in stages {
-                        let path = format!("{here}.{stage}");
-                        // The gather is Weft's own now; only the debate is routed.
-                        let roles: &[&str] = match stage.as_str() {
-                            "debate" => &DEBATE_ROLES,
-                            _ => {
-                                self.ignored.push(path);
-                                continue;
-                            }
-                        };
-                        let kept = self.stage(body, roles, &path, known);
-                        if !kept.is_empty() {
-                            self.eval.insert(stage.clone(), Value::Object(kept));
-                        }
-                    }
-                }
+                ("routing", Value::Object(acts)) => self.routing_table(acts, known),
+                ("eval", Value::Object(stages)) => self.eval_table(stages, known),
                 ("ringframe", Value::Object(r)) => self.ringframe = r.clone(),
                 ("notify", Value::Bool(on)) => self.quiet = !on,
                 ("name", Value::String(n)) => {
@@ -542,89 +516,134 @@ impl Config {
                 }
                 ("turbo", Value::Bool(on)) => self.turbo = *on,
                 ("projects", Value::Object(_)) => {}
-                ("remote", Value::Object(r)) => {
-                    for (k, v) in r {
-                        match (k.as_str(), v) {
-                            ("enabled", Value::Bool(on)) => self.remote.enabled = *on,
-                            ("tunnel", Value::String(t)) if !t.is_empty() => {
-                                self.remote.tunnel = Some(t.clone())
-                            }
-                            // Emptied when another tunnel is chosen: none.
-                            ("program", Value::String(p)) => {
-                                self.remote.program = Some(p.clone()).filter(|p| !p.is_empty())
-                            }
-                            _ => self.ignored.push(format!("{here}.{k}")),
-                        }
-                    }
-                }
-                ("steps", Value::Object(steps)) => {
-                    for (id, body) in steps {
-                        let path = format!("{here}.{id}");
-                        match (Step::of(id), body) {
-                            (Some(step), Value::Object(body)) => self.step_set(step, body, &path),
-                            _ => self.ignored.push(path),
-                        }
-                    }
-                }
+                ("remote", Value::Object(r)) => self.remote_table(r),
+                ("steps", Value::Object(steps)) => self.steps_table(steps),
                 ("sessions", Value::Object(t)) => {
-                    for (k, v) in t {
-                        match (k.as_str(), v.as_u64()) {
-                            ("keep_days", Some(days)) => self.keep_days = Some(days),
-                            _ => self.ignored.push(format!("{here}.{k}")),
-                        }
-                    }
+                    self.keep_days = self.days("sessions", t).or(self.keep_days)
                 }
                 ("files", Value::Object(t)) => {
-                    for (k, v) in t {
-                        match (k.as_str(), v.as_u64()) {
-                            ("keep_days", Some(days)) => self.keep_files_days = Some(days),
-                            _ => self.ignored.push(format!("{here}.{k}")),
-                        }
-                    }
+                    self.keep_files_days = self.days("files", t).or(self.keep_files_days)
                 }
-                ("voice", Value::Object(t)) => {
-                    for (k, v) in t {
-                        let said = v.as_str().map(str::trim).filter(|v| !v.is_empty());
-                        match (k.as_str(), said) {
-                            ("by", Some("computer")) => self.voice.by = By::Computer,
-                            ("by", Some("service")) => self.voice.by = By::Service,
-                            ("model", Some(m)) => self.voice.model = m.into(),
-                            ("address", Some(a)) if crate::voice::address(a).is_some() => {
-                                self.voice.address = crate::voice::address(a).unwrap_or_default()
-                            }
-                            _ => self.ignored.push(format!("{here}.{k}")),
-                        }
-                    }
-                }
-                ("service", Value::Object(t)) => {
-                    for (k, v) in t {
-                        match (k.as_str(), v) {
-                            ("start_at_login", Value::Bool(on)) => self.start_at_login = *on,
-                            _ => self.ignored.push(format!("{here}.{k}")),
-                        }
-                    }
-                }
-                ("harnesses", Value::Object(hs)) => {
-                    for (name, body) in hs {
-                        let path = format!("{here}.{name}");
-                        if !known.contains(&name.as_str()) {
-                            self.unknown.push(path);
-                            continue;
-                        }
-                        let mut choice = Choice::default();
-                        for (k, v) in body.as_object().into_iter().flatten() {
-                            match (k.as_str(), v) {
-                                ("program", Value::String(p)) if !p.is_empty() => {
-                                    choice.program = Some(p.clone())
-                                }
-                                _ => self.ignored.push(format!("{path}.{k}")),
-                            }
-                        }
-                        self.harnesses.insert(name.clone(), choice);
-                    }
-                }
-                _ => self.ignored.push(here),
+                ("voice", Value::Object(t)) => self.voice_table(t),
+                ("service", Value::Object(t)) => self.service_table(t),
+                ("harnesses", Value::Object(hs)) => self.harnesses_table(hs, known),
+                _ => self.ignored.push(key.clone()),
             }
+        }
+    }
+
+    /// Which harness each act goes to.
+    fn routing_table(&mut self, acts: &Map<String, Value>, known: &[&str]) {
+        for (act, name) in acts {
+            let path = format!("routing.{act}");
+            if !ACTS.contains(&act.as_str()) {
+                self.ignored.push(path);
+            } else if let Some(h) = harness(name, &path, known, self) {
+                self.routing.insert(act.clone(), Value::from(h));
+            }
+        }
+    }
+
+    /// Who reads an Eval. The gather is Weft's own now; only the debate is
+    /// routed.
+    fn eval_table(&mut self, stages: &Map<String, Value>, known: &[&str]) {
+        for (stage, body) in stages {
+            let path = format!("eval.{stage}");
+            if stage != "debate" {
+                self.ignored.push(path);
+                continue;
+            }
+            let kept = self.stage(body, &DEBATE_ROLES, &path, known);
+            if !kept.is_empty() {
+                self.eval.insert(stage.clone(), Value::Object(kept));
+            }
+        }
+    }
+
+    /// The way in for the web app: whether it is on, and its tunnel.
+    fn remote_table(&mut self, t: &Map<String, Value>) {
+        for (k, v) in t {
+            match (k.as_str(), v) {
+                ("enabled", Value::Bool(on)) => self.remote.enabled = *on,
+                ("tunnel", Value::String(t)) if !t.is_empty() => {
+                    self.remote.tunnel = Some(t.clone())
+                }
+                // Emptied when another tunnel is chosen: none.
+                ("program", Value::String(p)) => {
+                    self.remote.program = Some(p.clone()).filter(|p| !p.is_empty())
+                }
+                _ => self.ignored.push(format!("remote.{k}")),
+            }
+        }
+    }
+
+    /// What the person changed of each step.
+    fn steps_table(&mut self, steps: &Map<String, Value>) {
+        for (id, body) in steps {
+            let path = format!("steps.{id}");
+            match (Step::of(id), body) {
+                (Some(step), Value::Object(body)) => self.step_set(step, body, &path),
+                _ => self.ignored.push(path),
+            }
+        }
+    }
+
+    /// How many days a table says to keep its things, when it says.
+    fn days(&mut self, table: &str, t: &Map<String, Value>) -> Option<u64> {
+        let mut days = None;
+        for (k, v) in t {
+            match (k.as_str(), v.as_u64()) {
+                ("keep_days", Some(n)) => days = Some(n),
+                _ => self.ignored.push(format!("{table}.{k}")),
+            }
+        }
+        days
+    }
+
+    /// Who turns speech into text, and where.
+    fn voice_table(&mut self, t: &Map<String, Value>) {
+        for (k, v) in t {
+            let said = v.as_str().map(str::trim).filter(|v| !v.is_empty());
+            match (k.as_str(), said) {
+                ("by", Some("computer")) => self.voice.by = By::Computer,
+                ("by", Some("service")) => self.voice.by = By::Service,
+                ("model", Some(m)) => self.voice.model = m.into(),
+                ("address", Some(a)) if crate::voice::address(a).is_some() => {
+                    self.voice.address = crate::voice::address(a).unwrap_or_default()
+                }
+                _ => self.ignored.push(format!("voice.{k}")),
+            }
+        }
+    }
+
+    /// Whether the daemon starts when the person signs in.
+    fn service_table(&mut self, t: &Map<String, Value>) {
+        for (k, v) in t {
+            match (k.as_str(), v) {
+                ("start_at_login", Value::Bool(on)) => self.start_at_login = *on,
+                _ => self.ignored.push(format!("service.{k}")),
+            }
+        }
+    }
+
+    /// The program the person chose for each harness.
+    fn harnesses_table(&mut self, harnesses: &Map<String, Value>, known: &[&str]) {
+        for (name, body) in harnesses {
+            let path = format!("harnesses.{name}");
+            if !known.contains(&name.as_str()) {
+                self.unknown.push(path);
+                continue;
+            }
+            let mut choice = Choice::default();
+            for (k, v) in body.as_object().into_iter().flatten() {
+                match (k.as_str(), v) {
+                    ("program", Value::String(p)) if !p.is_empty() => {
+                        choice.program = Some(p.clone())
+                    }
+                    _ => self.ignored.push(format!("{path}.{k}")),
+                }
+            }
+            self.harnesses.insert(name.clone(), choice);
         }
     }
 
@@ -1198,7 +1217,7 @@ read = { effort = "high", temperature = "1" }
     fn nothing_readable_sets_nothing_rather_than_failing() {
         for text in ["", "not toml", "routing = \"codex\"", "[[routing]]\nask = \"codex\"\n"] {
             let c = read_(text);
-            assert!(c.routing().is_empty(), "{text:?}");
+            assert!(c.routing().each().is_empty(), "{text:?}");
             assert_eq!(c.ringframe_override(), None, "{text:?}");
         }
     }

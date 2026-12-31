@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::ask::AskError;
 use crate::config::Overrides;
 pub use crate::workspace::Workspace;
-use crate::{ask, checks, evaluate, review, seal, store, tasks};
+use crate::{ask, evaluate, review, seal, store, tasks};
 
 /// Why a call wrote nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,11 +135,6 @@ pub fn config_check(parts: &[Part]) -> Result<Value, Error> {
     crate::workspace::check_config(parts).map_err(workspace_error)
 }
 
-/// Install the latest configuration, as `sync` does.
-pub fn config_sync() -> Result<Value, Error> {
-    config_sync_with(&|_| {})
-}
-
 pub use crate::workspace::{Part, SyncStep};
 
 /// Install one fab7 release whole, RingFrame's configuration and `parts` beside it: the
@@ -150,11 +145,6 @@ pub fn release_sync_with(
     progress: &dyn Fn(SyncStep),
 ) -> Result<Value, Error> {
     crate::workspace::install_release(source, parts, progress).map_err(workspace_error)
-}
-
-/// As `config_sync`, telling `progress` each step as it starts.
-pub fn config_sync_with(progress: &dyn Fn(SyncStep)) -> Result<Value, Error> {
-    crate::workspace::install_config_with(None, progress).map_err(workspace_error)
 }
 
 /// Each session's first prompt that says something, by session id: what
@@ -233,9 +223,8 @@ pub struct Task {
 pub enum EvalStep {
     /// A task handed out now.
     Task(Box<Task>),
-    /// Every ready task of the role is out, or none is ready yet; `checks`
-    /// still running, which the report waits for.
-    Waiting { remaining: usize, checks: Vec<String> },
+    /// Every ready task of the role is out, or none is ready yet.
+    Waiting { remaining: usize },
     /// Every task is in, and the record is settled: its report's counts
     /// (`tasks::report_counts`).
     Settled { report: Value },
@@ -282,10 +271,8 @@ fn eval_step(ws: &Workspace, eval_id: &str, out: Value) -> Result<EvalStep, Erro
         return Ok(EvalStep::Failed { why: str_of(&out, "why") });
     }
     if out["state"] == "waiting" {
-        let checks = out["checks"].as_array().into_iter().flatten();
         return Ok(EvalStep::Waiting {
             remaining: out["remaining"].as_u64().unwrap_or(0) as usize,
-            checks: checks.filter_map(Value::as_str).map(str::to_string).collect(),
         });
     }
     let t = &out["task"];
@@ -391,12 +378,6 @@ fn submitted((code, out): (i32, Value)) -> Submitted {
 pub fn eval_void(ws: &Workspace, eval_id: &str, reason: &str) -> Result<(), Error> {
     evaluate::void_eval(ws, eval_id, reason, Some(&person(&[])))?;
     Ok(())
-}
-
-/// The checks RingFrame still runs for an Eval, within their time: its
-/// report waits for them.
-pub fn eval_checks_running(ws: &Workspace, eval_id: &str) -> Vec<String> {
-    checks::running(ws, eval_id)
 }
 
 /// The settled record (`ringframe.eval/1`), or None while the Eval is open.
@@ -586,27 +567,6 @@ pub fn seal_check_with(
 /// Every Ask, as `ask list` lists them.
 pub fn asks(ws: &Workspace) -> Result<Vec<Value>, Error> {
     Ok(ask::list_asks(ws)?)
-}
-
-/// Write the product's knowledge again from the ledger and the repositories.
-pub fn knowledge_rebuild(ws: &Workspace) -> Result<Value, Error> {
-    crate::knowledge::rebuild(ws).map_err(|l| Error::Refused { code: l.code, detail: l.detail })
-}
-
-/// The rule files in force and each pinned decision, stale or not at `at`.
-pub fn knowledge_view(ws: &Workspace, at: Option<&str>) -> Result<Value, Error> {
-    crate::knowledge::show(ws, at).map_err(|l| Error::Refused { code: l.code, detail: l.detail })
-}
-
-/// Every Eval, as `eval list` lists them.
-pub fn evals(ws: &Workspace) -> Result<Vec<Value>, Error> {
-    Ok(evaluate::list_records(ws)?)
-}
-
-/// Every Ask, Eval and Seal on record, of Asks and of units of work, under
-/// the ids and links each was recorded with (`ringframe.history/1`).
-pub fn history(ws: &Workspace) -> Result<Value, Error> {
-    Ok(crate::history::read(ws)?)
 }
 
 /// The ledger's events, in order.

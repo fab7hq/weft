@@ -52,7 +52,7 @@ fn each_new_address_is_reported_and_restarts_back_off() {
     let program = dir.join("cloudflared");
     install(&program, FAKE);
 
-    let tunnel = Tunnel::new(program.clone(), quick(), ".trycloudflare.com".into());
+    let tunnel = Tunnel::new(program, quick(), ".trycloudflare.com".into());
     let events = tunnel.start(48123);
     let mut seen = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -145,7 +145,7 @@ fn an_address_printed_on_stdout_is_read() {
     let script = "#!/bin/sh\necho 'Available on the internet:'\necho\necho 'https://mac.tail1234.ts.net/'\nexec sleep 30\n";
     install(&program, script);
     let run = ["funnel", "{port}"].map(String::from).to_vec();
-    let tunnel = Tunnel::new(program.clone(), run, ".ts.net".into());
+    let tunnel = Tunnel::new(program, run, ".ts.net".into());
     let events = tunnel.start(48126);
     let first = address_of(&events);
     assert_eq!(first, TunnelEvent::Address("https://mac.tail1234.ts.net".into()));
@@ -160,7 +160,7 @@ fn dropping_the_tunnel_stops_cloudflared() {
     let program = dir.join("cloudflared");
     let script = "#!/bin/sh\necho $$ > \"$0.pid\"\necho '|  https://up-a-while.trycloudflare.com  |' >&2\nexec sleep 30\n";
     install(&program, script);
-    let tunnel = Tunnel::new(program.clone(), quick(), ".trycloudflare.com".into());
+    let tunnel = Tunnel::new(program, quick(), ".trycloudflare.com".into());
     let events = tunnel.start(48124);
     address_of(&events);
     let pid = std::fs::read_to_string(dir.join("cloudflared.pid")).unwrap().trim().to_string();
@@ -182,7 +182,7 @@ fn another_adapter_is_started_and_read_by_its_own_file() {
         "#!/bin/sh\necho \"args: $*\" >> \"$0.args\"\necho 'see https://x.trycloudflare.com' >&2\necho 'ready at https://calm-fox.tunnels.example.net/' >&2\nexec sleep 30\n",
     );
     let run = ["expose", "{port}", "--quiet"].map(String::from).to_vec();
-    let tunnel = Tunnel::new(program.clone(), run, ".tunnels.example.net".into());
+    let tunnel = Tunnel::new(program, run, ".tunnels.example.net".into());
     let events = tunnel.start(48124);
     let first = address_of(&events);
     assert_eq!(first, TunnelEvent::Address("https://calm-fox.tunnels.example.net".into()));
@@ -210,6 +210,7 @@ fn a_tunnel_left_by_a_killed_weft_remote_is_stopped_by_the_next() {
     address_of(&events);
     let pid = std::fs::read_to_string(&kept).unwrap().trim().to_string();
     // Killed: no drop, so nothing stops it.
+    #[expect(clippy::mem_forget, reason = "as after a crash: nothing is dropped")]
     std::mem::forget(left);
     let alive = |pid: &str| {
         std::process::Command::new("kill").args(["-0", pid]).status().unwrap().success()
@@ -243,7 +244,7 @@ fn a_tunnel_waiting_to_start_again_starts_at_once_when_the_network_returns() {
         std::fs::read_to_string(dir.join("cloudflared.runs")).unwrap_or_default().lines().count()
     };
 
-    let tunnel = Tunnel::new(program.clone(), quick(), ".trycloudflare.com".into());
+    let tunnel = Tunnel::new(program, quick(), ".trycloudflare.com".into());
     let events = tunnel.start(48124);
     // Three runs: at once, then 2 s and 4 s later; the next wait is 8 s.
     let mut ended = 0;

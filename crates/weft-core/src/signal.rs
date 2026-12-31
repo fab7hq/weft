@@ -31,9 +31,6 @@ pub struct Signal {
     /// The payload path of the tool a row may name.
     #[serde(default)]
     pub tool: Option<String>,
-    /// What every hook prints, unless its row says otherwise.
-    #[serde(default)]
-    pub reply: Option<String>,
     /// Questions the harness asks without stopping the turn.
     #[serde(default)]
     pub questions: Option<Questions>,
@@ -323,8 +320,6 @@ pub struct Row {
     /// for a turn the harness ended on an error.
     #[serde(default)]
     pub outcome: Option<String>,
-    #[serde(default)]
-    pub reply: Option<String>,
     /// The parent fires this hook about a sub-agent: it is the pane's own
     /// even though its payload carries `child`.
     #[serde(default)]
@@ -666,11 +661,6 @@ impl Signal {
         let Some((_, line)) = place.line(&end) else { return Some(false) };
         Some(value_at(&line, &g.field) == Some(&g.going))
     }
-
-    /// What this hook prints: its row's reply, else the table's.
-    pub fn reply(&self, hook: &str, payload: &Value) -> Option<&str> {
-        self.row(hook, payload).and_then(|r| r.reply.as_deref()).or(self.reply.as_deref())
-    }
 }
 
 impl Sent {
@@ -822,10 +812,6 @@ mod tests {
             assert_eq!(sent.received(), None, "{name}: a sub-agent's prompt, not the session's");
             // Antigravity has no hook at a subagent's end.
             if name == "antigravity" {
-                assert_eq!(
-                    signal(name).row("PreToolUse", &spawn).unwrap().reply.as_deref(),
-                    Some(r#"{"decision":"allow"}"#)
-                );
                 continue;
             }
             let ended = match name {
@@ -1204,15 +1190,11 @@ mod tests {
     }
 
     #[test]
-    fn a_list_is_its_first_entry_and_a_reply_is_the_rows_or_the_tables() {
+    fn a_list_is_its_first_entry() {
         let s = signal("antigravity");
         let payload = json!({"conversationId": "a1", "workspacePaths": ["/w", "/other"]});
         let sent = s.sent("antigravity", "Stop", &payload).unwrap();
         assert_eq!((sent.session.as_str(), sent.workspace.as_deref()), ("a1", Some("/w")));
-        assert_eq!(s.reply("Stop", &payload), Some("{}"));
-        assert_eq!(s.reply("PreToolUse", &payload), Some(r#"{"decision":"allow"}"#));
-        assert_eq!(s.reply("NoSuchHook", &payload), Some("{}"), "the table's, with no row");
-        assert_eq!(signal("claude-code").reply("Stop", &payload), None);
     }
 
     #[test]
@@ -1560,7 +1542,7 @@ mod tests {
             Some(false),
             "the person typed past it"
         );
-        assert_eq!(at(file(&[typed.clone(), asked("call_a")])), Some(true), "typed before it");
+        assert_eq!(at(file(&[typed, asked("call_a")])), Some(true), "typed before it");
         assert_eq!(
             at(file(&[asked("call_a"), asked("call_b"), replied("call_a")])),
             Some(true),

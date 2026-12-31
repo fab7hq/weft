@@ -179,7 +179,7 @@ impl Session {
         if joined.as_ref() != Some(&id) {
             let (out, kept) = (self.outside.clone(), self.accounts.clone());
             let signed_in = joined.is_some();
-            let (app, id) = (app.clone(), id);
+            let (app, id) = (app, id);
             std::thread::spawn(move || {
                 if signed_in {
                     out.sign_out(&app);

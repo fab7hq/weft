@@ -287,7 +287,7 @@ fn account(props: &SheetProps, app: &str, a: &Account) -> Element {
     let row = account_row(&a.name);
     let runs = props.account_job(app, &a.id).filter(|p| p.running());
     let step = runs.map(|p| {
-        let step = p.now_step().map(|s| crate::waiting::step_said(s).to_string());
+        let step = p.now_step().map(crate::waiting::step_said);
         p.place().into_iter().chain(step).collect::<Vec<_>>().join(" · ")
     });
     let step = step.or_else(|| matches!(a.state, State::Running(_)).then(|| a.state.words()));

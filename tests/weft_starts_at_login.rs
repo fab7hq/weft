@@ -239,7 +239,7 @@ fn a_daemon_listens_before_it_prepares_its_home() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let (said, ended) = std::sync::mpsc::channel();
-    let (again, read) = (socket.clone(), config.clone());
+    let (again, read) = (socket.clone(), config);
     std::thread::spawn(move || {
         let second = weft::server::Session::serve_preparing(&again, &read, || {
             panic!("a second daemon prepares nothing")
@@ -266,7 +266,7 @@ fn a_second_daemon_leaves_the_first_alone() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let (said, ended) = std::sync::mpsc::channel();
-    let (again, read) = (socket.clone(), config.clone());
+    let (again, read) = (socket.clone(), config);
     std::thread::spawn(move || said.send(weft::server::Session::serve(&again, &read).is_ok()));
     let second = ended.recv_timeout(Duration::from_secs(5));
     assert_eq!(second, Ok(true), "it ends at once, cleanly");

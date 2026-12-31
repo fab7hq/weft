@@ -187,13 +187,6 @@ pub fn named_in(text: &str) -> Vec<String> {
     found
 }
 
-/// A named path made plain, or none when it cannot be a file Weft knows:
-/// quotes, `file://`, percent escapes, a `#L12` anchor and a `:12:3` line
-/// suffix go; another scheme, a glob or an unknown extension is refused.
-pub fn clean(raw: &str) -> Option<String> {
-    plain(raw).filter(|p| kind_of(p).is_some())
-}
-
 /// A named path made plain, whatever its extension; none when it cannot be
 /// a file.
 fn plain(raw: &str) -> Option<String> {
@@ -325,6 +318,10 @@ mod tests {
                 "/repo/LICENSE"
             ]
         );
+    }
+
+    fn clean(raw: &str) -> Option<String> {
+        plain(raw).filter(|p| kind_of(p).is_some())
     }
 
     #[test]

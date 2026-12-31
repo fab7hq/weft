@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 use anyhow::Result;
 
 use weft::protocol;
@@ -214,6 +216,8 @@ fn start_program(
     use std::os::unix::process::CommandExt as _;
     let mut program = std::process::Command::new(desktop);
     program.args(project);
+    // SAFETY: between fork and exec it makes one system call, takes no lock and
+    // allocates nothing.
     unsafe {
         program.pre_exec(|| {
             unsafe extern "C" {

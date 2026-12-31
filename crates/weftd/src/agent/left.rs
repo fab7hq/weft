@@ -22,10 +22,10 @@ use weft_core::sessions::Process;
 use crate::process::{Life, life};
 
 /// The variable that marks every process of one agent's session.
-pub const MARK: &str = "WEFT_AGENT";
+pub(super) const MARK: &str = "WEFT_AGENT";
 
 /// The processes of one agent's session that are known to run.
-pub struct Seen {
+pub(super) struct Seen {
     mark: String,
     file: PathBuf,
     /// The harness, which leads a process session of its own.
@@ -54,7 +54,7 @@ struct Near {
 
 /// What still runs in a process session of the agent's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Left {
+pub(super) struct Left {
     /// The process session.
     pub session: u32,
     /// The words of the first process of it that still runs.
@@ -68,7 +68,7 @@ pub struct Left {
 
 impl Seen {
     /// Of the harness `leader`, kept under `folder`.
-    pub fn new(leader: u32, mark: &str, folder: &Path) -> Self {
+    pub(super) fn new(leader: u32, mark: &str, folder: &Path) -> Self {
         let file = folder.join(format!("{mark}.json"));
         let leader = life(leader).map(|l| Process { pid: leader, start: l.start });
         let mut seen = Seen { leader, ..Seen::kept(mark, file, Vec::new()) };
@@ -94,7 +94,7 @@ impl Seen {
     }
 
     /// Note every process that is the agent's now.
-    pub fn look(&mut self) {
+    pub(super) fn look(&mut self) {
         // Those that started first: each, or what it left, is among all.
         #[cfg(target_os = "macos")]
         self.led.extend(std::mem::take(&mut self.near.lock().expect("near").started));
@@ -206,7 +206,7 @@ impl Seen {
     }
 
     /// What runs in each process session that is not the harness's own.
-    pub fn left(&self) -> Vec<Left> {
+    pub(super) fn left(&self) -> Vec<Left> {
         let sessions = self.sessions();
         let left = sessions.iter().filter_map(|(session, members)| {
             // Named by the command, where a sandbox runs it in one more.
@@ -224,7 +224,7 @@ impl Seen {
 
     /// The process session of the command `id`, of `all` that its harness
     /// runs: the one that runs those words, or the only one of nobody else's.
-    pub fn runs(&self, id: &str, all: &[(String, String)]) -> Option<u32> {
+    pub(super) fn runs(&self, id: &str, all: &[(String, String)]) -> Option<u32> {
         let mut sessions = self.sessions();
         let inner: Vec<u32> = sessions
             .keys()
@@ -247,7 +247,7 @@ impl Seen {
 
     /// The processes of this process session, which the person has stopped;
     /// none of the harness's own.
-    pub fn stops(&mut self, of: u32) -> Vec<u32> {
+    pub(super) fn stops(&mut self, of: u32) -> Vec<u32> {
         self.look();
         if !self.led.contains(&of) || self.leader.as_ref().is_some_and(|l| l.pid == of) {
             return Vec::new();
@@ -268,18 +268,18 @@ impl Seen {
     }
 
     /// Whether what ran in this process session was stopped by the person.
-    pub fn was_stopped(&mut self, of: u32) -> bool {
+    pub(super) fn was_stopped(&mut self, of: u32) -> bool {
         self.stopped.remove(&of)
     }
 
     fn keep(&self) {
         if let Ok(text) = serde_json::to_string(&self.processes) {
-            let _ = crate::state::write_atomic(&self.file, &text);
+            let _ = crate::kept::write(&self.file, &text);
         }
     }
 
     /// End every process that is still there, and forget them.
-    pub fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         self.look();
         let wanted = format!("{MARK}={}", self.mark);
         let marked = |p: &u32| *p != std::process::id() && environment(*p, &wanted);

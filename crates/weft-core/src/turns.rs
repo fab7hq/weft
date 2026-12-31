@@ -10,8 +10,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ledger::Unit;
-
 /// The five events. Which hook stands for each is the harness file's to
 /// say; Weft's code never knows a hook's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,17 +27,7 @@ pub enum Turn {
     Ended,
 }
 
-impl Turn {
-    /// The turn as every client says it.
-    pub fn words(self) -> &'static str {
-        crate::words::word(match self {
-            Turn::Ready => "turn.ready",
-            Turn::Working => "turn.working",
-            Turn::Waiting => "turn.waiting",
-            Turn::TurnEnded | Turn::Ended => "turn.turn_ended",
-        })
-    }
-}
+impl Turn {}
 
 impl Turn {
     pub fn recorded(text: &str) -> Option<Self> {
@@ -150,15 +138,6 @@ pub fn may_type(state: Option<Turn>) -> Result<(), &'static str> {
     }
 }
 
-/// The turn of a unit's session in a project's session index.
-pub fn turn_in(unit: &Unit, index: &[crate::sessions::Row]) -> Option<Turn> {
-    let (harness, id) = match &unit.arrived {
-        Some(a) => (a.host.as_str(), a.session.as_str()),
-        None => (unit.harness.as_str(), unit.session_ref.as_deref()?),
-    };
-    index.iter().find(|r| r.harness == harness && r.id == id)?.turn
-}
-
 /// How an agent came to run its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -246,14 +225,6 @@ pub fn millis(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_turn_is_said_in_the_words_every_client_shows() {
-        assert_eq!(Turn::Waiting.words(), "asks you");
-        assert_eq!(Turn::Working.words(), "working");
-        assert_eq!(Turn::Ended.words(), Turn::TurnEnded.words());
-    }
-
     use super::*;
     use serde_json::json;
 

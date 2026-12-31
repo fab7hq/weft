@@ -58,7 +58,6 @@ fn spec(cmd: &str, sub: Option<&str>) -> Option<Spec> {
         }
         ("eval", Some("task")) => s(&["--eval", "--role"], NONE, &["--eval"], false),
         ("eval", Some("submit")) => s(&["--task", "--file"], NONE, &["--task"], false),
-        ("eval", Some("checks")) => s(&["--eval"], NONE, &["--eval"], false),
         ("eval", Some("grep")) => s(&["--eval", "--text"], NONE, &["--eval", "--text"], false),
         ("eval", Some("void")) => s(&["--eval", "--reason"], NONE, &["--eval", "--reason"], false),
         ("seal", Some("check")) => s(&["--seal"], NONE, &["--seal"], true),
@@ -71,7 +70,7 @@ fn spec(cmd: &str, sub: Option<&str>) -> Option<Spec> {
 
 /// Every (command, subcommand) pair, for the help and for the tests that hold
 /// the surface. The order is the order the help prints them in.
-const SURFACE: [(&str, Option<&str>); 17] = [
+const SURFACE: [(&str, Option<&str>); 16] = [
     ("init", None),
     ("sync", None),
     ("ask", Some("list")),
@@ -80,7 +79,6 @@ const SURFACE: [(&str, Option<&str>); 17] = [
     ("eval", Some("submit")),
     ("eval", Some("show")),
     ("eval", Some("window")),
-    ("eval", Some("checks")),
     ("eval", Some("grep")),
     ("eval", Some("void")),
     ("seal", Some("check")),
@@ -116,7 +114,6 @@ fn purpose(cmd: &str, sub: Option<&str>) -> &'static str {
             "check a task's output (--file, or its output path), every citation against its \
              source; accepted, refused or failed"
         }
-        ("eval", Some("checks")) => "run the Eval's checks once (opening it starts them)",
         ("eval", Some("grep")) => {
             "at most 20 lines of an Eval's windows and named documents that contain --text"
         }
@@ -217,7 +214,6 @@ impl Parsed {
 const GLOBALS: [&str; 4] = ["--workspace", "--actor", "--actor-detail", "--authority"];
 
 fn parse(argv: &[String]) -> Result<Parsed, Usage> {
-    let mut rest: Vec<String> = Vec::new();
     let mut out = Parsed {
         cmd: String::new(),
         sub: None,
@@ -230,6 +226,25 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
         actor_detail: Vec::new(),
         authority: "interactive".into(),
     };
+    let words = globals(argv, &mut out)?;
+    if out.json && out.minimal {
+        return Err(Usage::new("argument --minimal: not allowed with argument --json"));
+    }
+    let (spec, words) = command(words, &mut out)?;
+    if (out.json || out.minimal) && !spec.fetch {
+        return Err(Usage::new(format!(
+            "unrecognized arguments: {}",
+            if out.json { "--json" } else { "--minimal" }
+        )));
+    }
+    flags(&spec, &words, &mut out)?;
+    Ok(out)
+}
+
+/// Takes the global options and the output choice out of the command line,
+/// and gives the words left.
+fn globals(argv: &[String], out: &mut Parsed) -> Result<Vec<String>, Usage> {
+    let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
@@ -237,30 +252,7 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
             let value = argv
                 .get(i + 1)
                 .ok_or_else(|| Usage::new(format!("argument {a}: expected one argument")))?;
-            match a.as_str() {
-                "--workspace" => out.workspace = Some(PathBuf::from(value)),
-                "--actor" => out.actor = Some(value.clone()),
-                "--actor-detail" => match value.split_once('=') {
-                    Some((k, v)) if ACTOR_DETAILS.contains(&k) && !v.is_empty() => {
-                        out.actor_detail.push((k.to_string(), v.to_string()));
-                    }
-                    _ => {
-                        return Err(Usage::new(format!(
-                            "argument --actor-detail: '{value}' is not KEY=VALUE with KEY one of {}",
-                            ACTOR_DETAILS.join(", ")
-                        )));
-                    }
-                },
-                _ => {
-                    if !["interactive", "preauthorized"].contains(&value.as_str()) {
-                        return Err(Usage::new(format!(
-                            "argument --authority: invalid choice: '{value}' \
-                             (choose from 'interactive', 'preauthorized')"
-                        )));
-                    }
-                    out.authority = value.clone();
-                }
-            }
+            global(a, value, out)?;
             i += 2;
             continue;
         }
@@ -271,10 +263,41 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
         }
         i += 1;
     }
-    if out.json && out.minimal {
-        return Err(Usage::new("argument --minimal: not allowed with argument --json"));
+    Ok(rest)
+}
+
+/// One global option and its value.
+fn global(flag: &str, value: &str, out: &mut Parsed) -> Result<(), Usage> {
+    match flag {
+        "--workspace" => out.workspace = Some(PathBuf::from(value)),
+        "--actor" => out.actor = Some(value.to_string()),
+        "--actor-detail" => match value.split_once('=') {
+            Some((k, v)) if ACTOR_DETAILS.contains(&k) && !v.is_empty() => {
+                out.actor_detail.push((k.to_string(), v.to_string()));
+            }
+            _ => {
+                return Err(Usage::new(format!(
+                    "argument --actor-detail: '{value}' is not KEY=VALUE with KEY one of {}",
+                    ACTOR_DETAILS.join(", ")
+                )));
+            }
+        },
+        _ => {
+            if !["interactive", "preauthorized"].contains(&value) {
+                return Err(Usage::new(format!(
+                    "argument --authority: invalid choice: '{value}' \
+                     (choose from 'interactive', 'preauthorized')"
+                )));
+            }
+            out.authority = value.to_string();
+        }
     }
-    let mut it = rest.into_iter();
+    Ok(())
+}
+
+/// The command and its subcommand: what it accepts, and the words after it.
+fn command(words: Vec<String>, out: &mut Parsed) -> Result<(Spec, Vec<String>), Usage> {
+    let mut it = words.into_iter();
     let Some(cmd) = it.next() else {
         return Err(Usage::new("the following arguments are required: cmd"));
     };
@@ -296,18 +319,17 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
         }
         out.sub = Some(words.remove(0));
     }
-    let Some(spec) = spec(&out.cmd, out.sub.as_deref()) else {
-        return Err(Usage::new(format!(
+    match spec(&out.cmd, out.sub.as_deref()) {
+        Some(spec) => Ok((spec, words)),
+        None => Err(Usage::new(format!(
             "argument sub: invalid choice: '{}'",
             out.sub.clone().unwrap_or_default()
-        )));
-    };
-    if (out.json || out.minimal) && !spec.fetch {
-        return Err(Usage::new(format!(
-            "unrecognized arguments: {}",
-            if out.json { "--json" } else { "--minimal" }
-        )));
+        ))),
     }
+}
+
+/// The command's own flags: each one it accepts, and all it requires.
+fn flags(spec: &Spec, words: &[String], out: &mut Parsed) -> Result<(), Usage> {
     let mut i = 0;
     while i < words.len() {
         let flag = words[i].clone();
@@ -333,7 +355,7 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
             missing.join(", ")
         )));
     }
-    Ok(out)
+    Ok(())
 }
 
 fn actor_of(text: Option<&str>, authority: &str, detail: &[(String, String)]) -> Value {
@@ -464,123 +486,18 @@ fn emit(obj: &Value, as_json: bool, minimal: bool) -> String {
 }
 
 fn dispatch(ns: &Parsed, ws: Workspace) -> Outcome {
-    let actor = actor_of(ns.actor.as_deref(), &ns.authority, &ns.actor_detail);
-    let sub = ns.sub.as_deref();
-    macro_rules! bail {
-        ($e:expr) => {
-            return $e
-        };
-    }
-
-    match (ns.cmd.as_str(), sub) {
-        ("init", None) => {
-            if ns.has("--global") {
-                let source = ns.one("--from").map(PathBuf::from);
-                return match workspace::install_config(source.as_deref()) {
-                    Ok(v) => Outcome::Ok(0, v),
-                    Err(e) => Outcome::Error(e.code, e.detail),
-                };
-            }
-            if let Err(e) = workspace::require_git(&ws) {
-                bail!(Outcome::Error(e.code, e.detail));
-            }
-            if let Err(e) = ws.ensure() {
-                bail!(Outcome::Error("workspace.io".into(), e.to_string()));
-            }
-            let mut out = json!({
-                "rf_dir": ws.rf_dir().to_string_lossy(), "rt_dir": ws.rf_dir().to_string_lossy()
-            });
-            for (k, v) in ws.describe().as_object().into_iter().flatten() {
-                out[k] = v.clone();
-            }
-            Outcome::Ok(0, out)
-        }
+    match (ns.cmd.as_str(), ns.sub.as_deref()) {
+        ("init", None) => init(ns, &ws),
         ("sync", None) => {
             let source = ns.one("--from").map(PathBuf::from);
-            let done = if ns.has("--check") {
+            answered(if ns.has("--check") {
                 workspace::check_config(&[])
             } else {
                 workspace::install_config(source.as_deref())
-            };
-            match done {
-                Ok(v) => Outcome::Ok(0, v),
-                Err(e) => Outcome::Error(e.code, e.detail),
-            }
+            })
         }
-        ("ask", Some(_)) => match ask::list_asks(&ws) {
-            Ok(asks) => Outcome::Ok(0, json!({"asks": asks})),
-            Err(e) => from_ask_error(e),
-        },
-        ("eval", Some("list")) => match evaluate::list_records(&ws) {
-            Ok(evals) => Outcome::Ok(0, json!({"evals": evals})),
-            Err(e) => from_ask_error(e),
-        },
-        ("eval", Some("show")) => {
-            let eval = ns.one("--eval").unwrap_or_default();
-            match evaluate::show_eval(&ws, eval) {
-                Ok(text) if ns.has("--summary") => {
-                    Outcome::Ok(0, Value::String(evaluate::summary_of(&text, eval)))
-                }
-                Ok(text) => Outcome::Ok(0, Value::String(text)),
-                Err(e) => from_ask_error(e),
-            }
-        }
-        ("eval", Some("window")) => {
-            let eval = ns.one("--eval").unwrap_or_default();
-            let window = ns.one("--window").unwrap_or_default();
-            let text = crate::evidence::window_text(&ws, eval, window).and_then(|t| {
-                if let Some(task) = ns.one("--task") {
-                    crate::tasks::log_read(&ws, task, window)?;
-                }
-                Ok(t)
-            });
-            match text {
-                Ok(text) => Outcome::Ok(0, Value::String(text)),
-                Err(e) => from_ask_error(e),
-            }
-        }
-        ("eval", Some("task")) => {
-            match crate::tasks::take(&ws, ns.one("--eval").unwrap_or_default(), ns.one("--role")) {
-                Ok(v) => Outcome::Ok(0, v),
-                Err(e) => from_ask_error(e),
-            }
-        }
-        ("eval", Some("submit")) => {
-            let task = ns.one("--task").unwrap_or_default();
-            let out = match ns.one("--file") {
-                Some(file) => crate::tasks::submit_from(&ws, task, Path::new(file)),
-                None => crate::tasks::submit(&ws, task),
-            };
-            match out {
-                Ok((code, v)) => Outcome::Ok(code, v),
-                Err(e) => from_ask_error(e),
-            }
-        }
-        ("eval", Some("checks")) => {
-            match crate::checks::run(&ws, ns.one("--eval").unwrap_or_default()) {
-                Ok(()) => Outcome::Ok(0, json!({"state": "done"})),
-                Err(e) => from_ask_error(e),
-            }
-        }
-        ("eval", Some("grep")) => {
-            let eval = ns.one("--eval").unwrap_or_default();
-            match crate::evidence::grep(&ws, eval, ns.one("--text").unwrap_or_default()) {
-                Ok(lines) => Outcome::Ok(0, json!({"lines": lines})),
-                Err(e) => from_ask_error(e),
-            }
-        }
-        ("eval", Some("void")) => {
-            let out = evaluate::void_eval(
-                &ws,
-                ns.one("--eval").unwrap_or_default(),
-                ns.one("--reason").unwrap_or_default(),
-                Some(&actor),
-            );
-            match out {
-                Ok(v) => Outcome::Ok(0, v),
-                Err(e) => from_ask_error(e),
-            }
-        }
+        ("ask", Some(_)) => answered(ask::list_asks(&ws).map(|asks| json!({"asks": asks}))),
+        ("eval", Some(sub)) => eval(sub, ns, &ws),
         ("seal", Some("check")) => match seal::check(&ws, ns.one("--seal").unwrap_or_default()) {
             Ok(v) => {
                 let code = if v["fresh"] == json!(true) { 0 } else { 2 };
@@ -588,14 +505,8 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> Outcome {
             }
             Err(e) => from_ask_error(e),
         },
-        ("knowledge", Some("rebuild")) => match crate::knowledge::rebuild(&ws) {
-            Ok(v) => Outcome::Ok(0, v),
-            Err(e) => Outcome::Error(e.code, e.detail),
-        },
-        ("knowledge", Some("show")) => match crate::knowledge::show(&ws, ns.one("--at")) {
-            Ok(v) => Outcome::Ok(0, v),
-            Err(e) => Outcome::Error(e.code, e.detail),
-        },
+        ("knowledge", Some("rebuild")) => answered(crate::knowledge::rebuild(&ws)),
+        ("knowledge", Some("show")) => answered(crate::knowledge::show(&ws, ns.one("--at"))),
         ("ledger", Some("verify")) => match store::verify(&ws) {
             Ok(findings) => {
                 let clean = findings.is_empty();
@@ -606,7 +517,88 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> Outcome {
             }
             Err(e) => Outcome::Error(e.code, e.detail),
         },
-        _ => Outcome::UsageDetail(format!("unknown command {}", ns.cmd)),
+        _ => unknown(ns),
+    }
+}
+
+/// What a command answered, or why it was refused.
+fn answered(result: Result<Value, impl Into<AskError>>) -> Outcome {
+    match result {
+        Ok(v) => Outcome::Ok(0, v),
+        Err(e) => from_ask_error(e.into()),
+    }
+}
+
+/// A command this program does not have.
+fn unknown(ns: &Parsed) -> Outcome {
+    Outcome::UsageDetail(format!("unknown command {}", ns.cmd))
+}
+
+/// Prepares this project for its records, or with `--global` the
+/// configuration home.
+fn init(ns: &Parsed, ws: &Workspace) -> Outcome {
+    if ns.has("--global") {
+        let source = ns.one("--from").map(PathBuf::from);
+        return answered(workspace::install_config(source.as_deref()));
+    }
+    if let Err(e) = workspace::require_git(ws) {
+        return Outcome::Error(e.code, e.detail);
+    }
+    if let Err(e) = ws.ensure() {
+        return Outcome::Error("workspace.io".into(), e.to_string());
+    }
+    let mut out = json!({
+        "rf_dir": ws.rf_dir().to_string_lossy(), "rt_dir": ws.rf_dir().to_string_lossy()
+    });
+    for (k, v) in ws.describe().as_object().into_iter().flatten() {
+        out[k] = v.clone();
+    }
+    Outcome::Ok(0, out)
+}
+
+/// The commands of `ringframe eval`.
+fn eval(sub: &str, ns: &Parsed, ws: &Workspace) -> Outcome {
+    let eval = ns.one("--eval").unwrap_or_default();
+    match sub {
+        "list" => answered(evaluate::list_records(ws).map(|evals| json!({"evals": evals}))),
+        "show" => answered(evaluate::show_eval(ws, eval).map(|text| {
+            Value::String(if ns.has("--summary") {
+                evaluate::summary_of(&text, eval)
+            } else {
+                text
+            })
+        })),
+        "window" => {
+            let window = ns.one("--window").unwrap_or_default();
+            answered(crate::evidence::window_text(ws, eval, window).and_then(|t| {
+                if let Some(task) = ns.one("--task") {
+                    crate::tasks::log_read(ws, task, window)?;
+                }
+                Ok(Value::String(t))
+            }))
+        }
+        "task" => answered(crate::tasks::take(ws, eval, ns.one("--role"))),
+        "submit" => {
+            let task = ns.one("--task").unwrap_or_default();
+            let out = match ns.one("--file") {
+                Some(file) => crate::tasks::submit_from(ws, task, Path::new(file)),
+                None => crate::tasks::submit(ws, task),
+            };
+            match out {
+                Ok((code, v)) => Outcome::Ok(code, v),
+                Err(e) => from_ask_error(e),
+            }
+        }
+        "grep" => {
+            let text = ns.one("--text").unwrap_or_default();
+            answered(crate::evidence::grep(ws, eval, text).map(|lines| json!({"lines": lines})))
+        }
+        "void" => {
+            let actor = actor_of(ns.actor.as_deref(), &ns.authority, &ns.actor_detail);
+            let reason = ns.one("--reason").unwrap_or_default();
+            answered(evaluate::void_eval(ws, eval, reason, Some(&actor)))
+        }
+        _ => unknown(ns),
     }
 }
 

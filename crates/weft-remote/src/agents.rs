@@ -671,14 +671,6 @@ pub fn message(projects: &[Project]) -> Value {
     json!({"type": "agents", "agents": rows})
 }
 
-/// Which project and pane an agent id names.
-pub fn find(projects: &[Project], agent: &str) -> Option<(usize, u32)> {
-    let (key, pane) = agent.rsplit_once('-')?;
-    let pane: u32 = pane.parse().ok()?;
-    let at = projects.iter().position(|p| p.key == key)?;
-    projects[at].has(pane).then_some((at, pane))
-}
-
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

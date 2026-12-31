@@ -6,6 +6,9 @@ license = "Apache-2.0"
 
 # The daemon: pane processes, the record on disk, and the RingFrame CLI. One
 # per machine, holding every project anyone opens.
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1.0.104"
 base64ct = { version = "1.8.3", features = ["alloc"] }
@@ -16,6 +19,7 @@ libc = "0.2.189"
 portable-pty = "0.9.0"
 # RingFrame, called through `ringframe::api` for every record it offers.
 ringframe = { path = "../ringframe" }
+serde = "1.0"
 serde_json = "1.0.151"
 # What came is what was meant to.
 sha2 = "0.11.0"

@@ -86,7 +86,7 @@ fn now() -> u64 {
 }
 
 impl Own {
-    pub fn new(config: &Path) -> Self {
+    pub(super) fn new(config: &Path) -> Self {
         let units = Units::new(config.with_file_name("units"));
         let of = |u: &Unit| {
             let id = u.id.clone();
@@ -121,17 +121,17 @@ impl Own {
     }
 
     /// The harness sessions a session of Weft's has had.
-    pub fn sessions_of(&self, id: &str) -> impl Iterator<Item = &(String, String)> {
+    pub(super) fn sessions_of(&self, id: &str) -> impl Iterator<Item = &(String, String)> {
         self.sessions.iter().filter(move |(_, unit)| *unit == id).map(|(session, _)| session)
     }
 
     /// The messages that went to a session with a step.
-    pub fn stepped(&self, session: &(String, String)) -> &[Said] {
+    pub(super) fn stepped(&self, session: &(String, String)) -> &[Said] {
         self.stepped.get(session).map(Vec::as_slice).unwrap_or_default()
     }
 
     /// What began each turn of a session that nobody prompted: the last ones.
-    pub fn woken(&self, harness: &str, session: Option<&str>) -> Vec<Woken> {
+    pub(super) fn woken(&self, harness: &str, session: Option<&str>) -> Vec<Woken> {
         const MOST: usize = 100;
         let of = session.and_then(|s| self.woken.get(&(harness.into(), s.into())));
         let all = of.map(Vec::as_slice).unwrap_or_default();
@@ -139,17 +139,17 @@ impl Own {
     }
 
     /// The harness of a session, or of an item's lead.
-    pub fn harness_of(&self, id: &str) -> Option<String> {
+    pub(super) fn harness_of(&self, id: &str) -> Option<String> {
         self.items.get(id).or(self.sessions_of(id).next().map(|(h, _)| h)).cloned()
     }
 
     /// Whether this unit is a team's item.
-    pub fn is_item(&self, id: &str) -> bool {
+    pub(super) fn is_item(&self, id: &str) -> bool {
         self.items.contains_key(id)
     }
 
     /// Whether a turn for this unit runs.
-    pub fn runs(&self, id: &str) -> bool {
+    pub(super) fn runs(&self, id: &str) -> bool {
         self.at.values().any(|w| w.turn.as_ref().is_some_and(|(unit, _)| unit == id))
     }
 }
@@ -170,7 +170,7 @@ pub(super) struct Reads {
 impl Reads {
     /// The transcripts of the harnesses whose own files say all of a session,
     /// and nothing asked of any.
-    pub fn files(&self) -> Transcripts {
+    pub(super) fn files(&self) -> Transcripts {
         let of = |h: &Harness| Some((h.name.clone(), (h.conversation.clone()?, h.config_home())));
         let all = self.harnesses.iter().filter(|h| h.headless.replay.is_none());
         let kept = all.filter_map(of).collect();
@@ -179,7 +179,7 @@ impl Reads {
 
     /// Those, and the past of each session of `unit` that its harness tells
     /// itself. It waits.
-    pub fn transcripts(&self, watch: &Watch, unit: &str) -> Transcripts {
+    pub(super) fn transcripts(&self, watch: &Watch, unit: &str) -> Transcripts {
         let (id, project) = (unit.to_string(), self.project.clone());
         let sessions = watch.ask(move |units| {
             let ours = units.get(&id).is_some_and(|u| u.project == project);

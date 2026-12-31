@@ -118,9 +118,10 @@ impl Turns {
 /// calendar read a time (the earlier sessions' date groups).
 pub fn zone() -> i64 {
     let now = now_millis() / 1000;
-    // SAFETY: `localtime_r` writes only the `tm` it is given.
+    // SAFETY: a plain C record, for which all zeroes is a value.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let t = now as libc::time_t;
+    // SAFETY: both live through the call, and it writes only the `tm`.
     if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
         return 0;
     }

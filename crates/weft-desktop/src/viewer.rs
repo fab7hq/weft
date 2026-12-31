@@ -223,6 +223,7 @@ pub fn draw_system_parts(appearance: weft_core::state::Appearance) {
         Appearance::System => None,
         // SAFETY: the system's own names for its appearances.
         Appearance::Light => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }),
+        // SAFETY: as above.
         Appearance::Dark => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }),
     };
     NSApplication::sharedApplication(main).setAppearance(named.as_deref());

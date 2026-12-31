@@ -14,8 +14,14 @@ fn copied(pane: &Term) -> Term {
     let (rows, cols) = pane.size();
     let mut device = quiet(rows, cols);
     device.feed(&pane.formatted(0));
-    assert_eq!(device.snapshot(), pane.snapshot());
+    same(&device, pane);
     device
+}
+
+/// Two terminals show the same: they are written the same.
+fn same(one: &Term, other: &Term) {
+    let said = |t: &Term| String::from_utf8_lossy(&t.formatted(0)).into_owned();
+    assert_eq!(said(one), said(other));
 }
 
 /// A terminal that keeps every answer it gives.
@@ -29,20 +35,16 @@ fn asking(rows: u16, cols: u16) -> (Term, Arc<Mutex<Vec<String>>>) {
 }
 
 #[test]
-fn the_alternate_screen_is_copied_and_a_switch_is_never_diffed() {
+fn the_alternate_screen_is_copied() {
     let mut pane = quiet(5, 20);
     pane.feed(b"normal\r\n");
-    let before = pane.snapshot();
     pane.feed(b"\x1b[?1049halt");
     assert!(pane.alt_screen());
-    assert!(pane.diff(&before).is_none(), "entering the alternate screen");
     let device = copied(&pane);
     assert!(device.alt_screen());
     assert_eq!(device.contents(), "\nalt", "the cursor stays on the second row");
 
-    let inside = pane.snapshot();
     pane.feed(b"\x1b[?1049l");
-    assert!(pane.diff(&inside).is_none(), "leaving it");
     assert_eq!(pane.contents(), "normal");
     copied(&pane);
 }
@@ -78,10 +80,8 @@ fn bracketed_paste_is_carried_on_and_off() {
     pane.feed(b"\x1b[?2004h");
     assert!(pane.bracketed_paste());
     assert!(copied(&pane).bracketed_paste());
-    let on = pane.snapshot();
     pane.feed(b"\x1b[?2004l");
-    let change = pane.diff(&on).unwrap();
-    assert!(String::from_utf8_lossy(&change).contains("\x1b[?2004l"));
+    assert!(!copied(&pane).bracketed_paste());
 }
 
 #[test]
@@ -95,9 +95,8 @@ fn colours_past_sixteen_and_true_colour_are_copied() {
 fn a_hidden_cursor_stays_hidden() {
     let mut pane = quiet(3, 10);
     pane.feed(b"\x1b[?25l");
-    let shown = quiet(3, 10).snapshot();
-    assert_ne!(pane.snapshot(), shown);
-    copied(&pane);
+    assert!(!pane.cursor_visible());
+    assert!(!copied(&pane).cursor_visible());
 }
 
 #[test]
@@ -107,7 +106,7 @@ fn the_style_in_use_carries_over_to_what_comes_next() {
     let mut device = copied(&pane);
     pane.feed(b" more");
     device.feed(b" more");
-    assert_eq!(device.snapshot(), pane.snapshot());
+    same(&device, &pane);
 }
 
 #[test]
@@ -124,7 +123,7 @@ fn history_is_copied_with_the_screen() {
     let mut device = Term::new(24, 80, 10_000, |_| {});
     device.feed(&pane.formatted(2000));
     assert_eq!(device.history(2000), last);
-    assert_eq!(device.snapshot(), pane.snapshot());
+    same(&device, &pane);
 }
 
 #[test]

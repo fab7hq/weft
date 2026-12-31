@@ -70,7 +70,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// What an adapter told of one recording, and how it ended.
-    pub fn read(
+    pub(crate) fn read(
         reader: &dyn Reads,
         sound: &[f32],
         names: &[String],
@@ -90,7 +90,7 @@ pub(crate) mod tests {
     }
 
     /// What every adapter keeps to, with `sound` holding `words`.
-    pub fn keeps_to_it(reader: &dyn Reads, sound: &[f32], words: &str) {
+    pub(crate) fn keeps_to_it(reader: &dyn Reads, sound: &[f32], words: &str) {
         let (told, ended) = read(reader, sound, &["Weft".into()], true);
         assert_eq!(ended, Ok(()));
         let last = told.last().expect("the whole of it is told last");

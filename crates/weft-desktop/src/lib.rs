@@ -1,5 +1,7 @@
 //! `weft-desktop`: Weft's desktop app, drawn with GPUI.
 
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 pub mod action;
 pub mod acts;
 pub mod added;

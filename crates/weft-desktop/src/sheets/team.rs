@@ -291,14 +291,63 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
             false => pane,
         };
     };
-    // A team that waits for the person says so in the bell and its rows.
     let zone = props.client(project).map_or(0, |c| c.zone);
+    let pane = pane.child(team_head(&team, zone));
+    let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
+    let pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
+    let files = props.client(project).and_then(|c| c.weaves.iter().find(|w| w.weave == weave));
+    let files = files.filter(|view| !view.files.is_empty());
+    let mut pane = pane.children(files.map(|view| files_box(project, view)));
+    if team.draft {
+        return with_file(props, project, pane);
+    }
+    let list = work_list(props, &team);
+    if !list.is_empty() {
+        pane = pane.child(eyebrow(word("team.work_label"), 16)).child(boxed("work", list));
+    }
+    // Opened from the bell: WORK, where its notice is, in view.
+    let notice = props.team.notice.as_deref();
+    let pane = match team.needs_you.iter().any(|r| Some(r.id.as_str()) == notice) {
+        true => pane.shows(4),
+        false => pane,
+    };
+    with_file(props, project, pane)
+}
+
+/// What the team is called and does, how it stands, and what can be done with
+/// it.
+fn team_head(team: &Team, zone: i64) -> Element {
+    div()
+        .layer("team head")
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .style("padding-bottom", "4px")
+        .child(
+            div()
+                .flex_1()
+                .style("min-width", "0px")
+                .flex_col()
+                .gap(2)
+                .child(div().font_size(18).font_weight(600).text(team.title.clone()))
+                .child(div().font_size(13).color(palette::MUTED).text(team.does.clone())),
+        )
+        .children(standing(team, zone).map(|(mark, said, tone)| {
+            div().shrink_0().font_mono().font_size(12).color(tone).text(format!("{mark} {said}"))
+        }))
+        .children(head_acts(team))
+}
+
+/// How the team stands: its mark, its words and their colour. One that waits
+/// for the person says so in the bell and its rows.
+fn standing(team: &Team, zone: i64) -> Option<(&'static str, String, &'static str)> {
     let next = team.next.map(|n| {
         let now = crate::tree_view::now_millis();
         fill("team.ready_next", &[("when", &weft_core::sessions::next_day_time(n, now, zone))])
     });
     let ready = next.unwrap_or_else(|| word("team.ready").to_string());
-    let standing = match team.standing {
+    match team.standing {
         _ if team.draft => Some(("○", word("team.draft").to_string(), palette::DIM)),
         Standing::Working => Some(("●", word("team.working").to_string(), palette::TEAL)),
         Standing::Ready => Some(("○", ready, palette::TEAL)),
@@ -306,7 +355,11 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         Standing::Held => Some(("■", word("team.held").to_string(), palette::AMBER)),
         Standing::Stopping => Some(("◌", word("team.stopping").to_string(), palette::MUTED)),
         Standing::Stopped => Some(("○", word("team.stopped").to_string(), palette::DIM)),
-    };
+    }
+}
+
+/// What can be done with the team, in its head.
+fn head_acts(team: &Team) -> Vec<Element> {
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // Coach, there when it has a coach, opens its coach; Remove, after
     // asking, takes the team out; Edit changes it. A draft never runs: it is
@@ -317,7 +370,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         team.standing,
         Standing::Working | Standing::Held | Standing::Stopping | Standing::WaitsForYou
     );
-    let acts = match team.draft {
+    match team.draft {
         true => {
             vec![remove, btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false)]
         }
@@ -335,38 +388,12 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
                 },
             ])
             .collect(),
-    };
-    let head = div()
-        .layer("team head")
-        .self_stretch()
-        .flex_row()
-        .items_center()
-        .gap(12)
-        .style("padding-bottom", "4px")
-        .child(
-            div()
-                .flex_1()
-                .style("min-width", "0px")
-                .flex_col()
-                .gap(2)
-                .child(div().font_size(18).font_weight(600).text(team.title.clone()))
-                .child(div().font_size(13).color(palette::MUTED).text(team.does.clone())),
-        )
-        .children(standing.map(|(mark, said, tone)| {
-            div().shrink_0().font_mono().font_size(12).color(tone).text(format!("{mark} {said}"))
-        }))
-        .children(acts);
-    let pane = pane.child(head);
-    let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
-    let pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
-    let files = props.client(project).and_then(|c| c.weaves.iter().find(|w| w.weave == weave));
-    let files = files.filter(|view| !view.files.is_empty());
-    let mut pane = pane.children(files.map(|view| files_box(project, view)));
-    if team.draft {
-        return with_file(props, project, pane);
     }
-    // WORK, a tree without lines: what is about no work shown first, then
-    // each work and, under it, its leaves; the older ones folded away.
+}
+
+/// WORK, a tree without lines: what is about no work shown first, then each
+/// work and, under it, its leaves; the older ones folded away.
+fn work_list(props: &SheetProps, team: &Team) -> Vec<Element> {
     let leaves = |at: Option<usize>| team.needs_you.iter().filter(move |r| r.work == at);
     let mut list: Vec<Element> = leaves(None).map(|r| item(props, r)).collect();
     let earlier = if props.team.earlier { Vec::new() } else { team.earlier() };
@@ -379,16 +406,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         let row = div().layer("earlier work").on_click(TeamAct::Earlier).self_stretch();
         list.push(row.pad(8, 14).font_size(14).color(palette::BLUE_BORDER).text(said));
     }
-    if !list.is_empty() {
-        pane = pane.child(eyebrow(word("team.work_label"), 16)).child(boxed("work", list));
-    }
-    // Opened from the bell: WORK, where its notice is, in view.
-    let notice = props.team.notice.as_deref();
-    let pane = match team.needs_you.iter().any(|r| Some(r.id.as_str()) == notice) {
-        true => pane.shows(4),
-        false => pane,
-    };
-    with_file(props, project, pane)
+    list
 }
 
 /// FILES: each of the team's files, `team.md` first, which opens beside

@@ -110,6 +110,8 @@ impl Held {
 
 /// What a step decided, for the run loop to do.
 pub(super) enum Did {
+    /// RingFrame could not say now: asked again at the next look.
+    Later { reclaim: bool },
     /// Give an idle judge this task.
     Give { pane: u32, task: api::Task },
     /// Send it the task it holds again: its answer was refused, or not sent.
@@ -268,10 +270,17 @@ fn readers_seen(look: &Look) -> Option<Seen> {
 
 /// One step: settle what each judge finished, give idle judges what they can
 /// take, and start judges for what none can, up to the most that run at
-/// once. A refusal from RingFrame (the Eval voided) ends the bench.
+/// once. A refusal from RingFrame (the Eval voided) ends the bench; what only
+/// passes is tried again at the next step.
 fn step(look: &Look) -> Vec<Did> {
     match step_or_refused(look) {
         Ok(did) => did,
+        Err(crate::ringframe::Error::Refused { code, message })
+            if code == crate::ringframe::PASSING =>
+        {
+            eprintln!("weft: the judges of {} wait: {message}", look.eval_id);
+            vec![Did::Later { reclaim: look.reclaim }]
+        }
         Err(crate::ringframe::Error::Refused { message, .. }) => {
             eprintln!("weft: the judges of {} stop: {message}", look.eval_id);
             vec![Did::Done]
@@ -525,6 +534,7 @@ impl Session {
         for d in did {
             let bench = &mut self.projects[at].evals.benches[i];
             match d {
+                Did::Later { reclaim } => bench.reclaim |= reclaim,
                 Did::Give { pane, task } => {
                     bench.seen.insert(task.role.clone(), launch_of(&bench.hosts, &task));
                     if let Some(seat) = bench.seat(pane) {
@@ -681,8 +691,7 @@ fn judges_file(root: &Path) -> PathBuf {
 }
 
 fn judges_read(root: &Path) -> serde_json::Value {
-    let text = std::fs::read_to_string(judges_file(root)).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+    crate::kept::json(&judges_file(root)).unwrap_or_default()
 }
 
 /// The sessions judges ran in this project.
@@ -730,7 +739,7 @@ fn keep(p: &Project) {
             .unwrap_or_default();
     text.push('\n');
     // `write_map` made the folder, with its `.gitignore`.
-    write_whole(&judges_file(&p.root), text);
+    crate::kept::write_or_say(&judges_file(&p.root), text);
 }
 
 impl Session {
@@ -752,11 +761,6 @@ pub(super) mod tests {
     use crate::ringframe::tests::{a_session, fixture_home, folder, opened};
     use serde_json::{Value, json};
 
-    /// A judge's answer, written where its task says: the map calls the
-    /// telemetry window unexplained and the rest serve the first requirement,
-    /// and its second reading says the telemetry serves it too; the reduce
-    /// finds nothing met, its confirm all it can cite met. Each second
-    /// reading contradicts the first, so each is read a third time.
     /// Answer the task that a reader is given in these words, as it would;
     /// the task's id, when they give one.
     pub(in crate::server) fn answer_prompt(root: &std::path::Path, said: &str) -> Option<String> {
@@ -782,6 +786,11 @@ pub(super) mod tests {
         Some(id.into())
     }
 
+    /// A judge's answer, written where its task says: the map calls the
+    /// telemetry window unexplained and the rest serve the first requirement,
+    /// and its second reading says the telemetry serves it too; the reduce
+    /// finds nothing met, its confirm all it can cite met. Each second
+    /// reading contradicts the first, so each is read a third time.
     fn answer(task: &api::Task) {
         let file = task.brief.to_string_lossy().replace(".brief.md", ".json");
         let file: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
@@ -862,6 +871,29 @@ pub(super) mod tests {
         assert_eq!(kept[1].1.get("confirm").map(String::as_str), Some("codex"));
         assert_eq!(evals(&[Bench::new("e1".into(), all("codex"), 2)]), json!({"e1": all("codex")}));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A ledger that cannot be used for a moment does not end an Eval's
+    /// readers: they are asked for again.
+    #[test]
+    fn an_eval_goes_on_after_the_ledger_was_in_use() {
+        use std::os::unix::fs::PermissionsExt as _;
+        fixture_home();
+        let repo = folder("judges-busy", true);
+        assert_eq!(set_up(&repo), None);
+        std::fs::write(repo.join("a.js"), "export const uptime = () => 1;\n").unwrap();
+        let (eval_id, _) = opened(&repo, &a_session(&repo, "Add the uptime export.", &["a.js"]));
+        let stage = weft_core::eval_stages::resolve(None, None, "sh");
+        let bench = Bench { reclaim: true, ..Bench::new(eval_id, hosts(&stage), 1) };
+        let lock = repo.join(".fab7/rf/lock");
+        let usable = |mode| {
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        usable(0o000);
+        assert!(matches!(step(&bench.look(&repo))[..], [Did::Later { reclaim: true }]));
+        usable(0o600);
+        assert!(matches!(step(&bench.look(&repo)).pop(), Some(Did::Start { .. })));
+        let _ = std::fs::remove_dir_all(repo);
     }
 
     /// An answer the person gives after twenty minutes is still its reader's:
@@ -955,6 +987,7 @@ pub(super) mod tests {
                     Did::Free { pane } => bench.seat(pane).unwrap().held = None,
                     Did::Close { pane } => bench.seats.retain(|s| s.pane != pane),
                     Did::Again { pane } => panic!("pane {pane}'s answer was refused"),
+                    Did::Later { .. } => panic!("the ledger was in use"),
                     Did::Done => done = true,
                 }
             }

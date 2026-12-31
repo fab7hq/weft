@@ -47,6 +47,7 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
             "libc",
             "portable-pty",
             "ringframe",
+            "serde",
             "serde_json",
             "sha2",
             "tinyasr",
@@ -57,7 +58,7 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
             "weft-term",
         ],
         "the daemon does: panes, files, processes (libc reads a hook's harness process), \
-         records through RingFrame's API, \
+         records through RingFrame's API, reads its kept files into types (serde), \
          listens to a harness's own stream (tungstenite frames it, base64ct writes a picture into \
          it), gives the rules the machine's time zone (jiff), and reads speech (tinyasr, its packs \
          unpacked with flate2 and checked with sha2)",
@@ -162,14 +163,14 @@ fn the_client_runs_nothing_but_the_daemon() {
             .enumerate()
             .filter(|(_, l)| l.contains("Command::new") && !l.trim_start().starts_with("//"))
             .collect();
-        let is_client = path.file_name().is_some_and(|n| n == "daemon.rs");
+        let is_client = path.ends_with("daemon/start.rs");
         for (n, _) in runs {
             if !is_client {
                 broken.push(format!("{}:{} runs a process", path.display(), n + 1));
             }
         }
         if is_client && production.matches("Command::new").count() > 1 {
-            broken.push("daemon.rs runs more than the daemon".to_string());
+            broken.push("daemon/start.rs runs more than the daemon".to_string());
         }
     }
     assert!(broken.is_empty(), "the client started doing:\n{}", broken.join("\n"));
@@ -278,7 +279,7 @@ fn the_client_sleeps_only_on_its_own_threads() {
         .filter(|(_, l)| l.contains("thread::sleep"))
         .map(|(p, l)| format!("{p}: {}", l.trim()))
         .collect();
-    let own = sleeping.iter().filter(|l| l.contains("window.rs")).count();
+    let own = sleeping.iter().filter(|l| l.contains("window/connect.rs")).count();
     assert!(
         own == 2 && sleeping.len() == 2,
         "the client sleeps elsewhere:\n{}",

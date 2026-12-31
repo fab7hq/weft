@@ -1,5 +1,7 @@
 //! `weft-desktop` binary entrypoint.
 
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 use std::path::PathBuf;
 
 use weft_desktop::app::WeftDesktopApp;

@@ -16,7 +16,7 @@ use crate::daemon::{Heard, Then};
 use crate::mic::{Got, Mic, No};
 use crate::session_view::Speech as Shown;
 
-pub struct Speech {
+pub(crate) struct Speech {
     /// What opens the microphone.
     pub open: Box<dyn FnMut() -> Mic + Send>,
     pub now: Option<Speaking>,
@@ -31,7 +31,7 @@ impl Default for Speech {
 }
 
 /// One recording, until the last of its words are in the field.
-pub struct Speaking {
+pub(crate) struct Speaking {
     project: PathBuf,
     pane: u32,
     /// Its number, once the daemon gave it one.

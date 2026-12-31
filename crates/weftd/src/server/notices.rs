@@ -20,7 +20,7 @@ impl Notices {
     /// before now is not news.
     pub(super) fn read(config: &Path) -> Self {
         let path = config.with_file_name("notices.json");
-        let kept = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let kept = crate::kept::json(&path);
         let found = kept.is_some();
         let notices =
             Notices { away: kept.unwrap_or_else(|| Away::from(crate::turns::now_millis())), path };
@@ -32,7 +32,7 @@ impl Notices {
 
     fn keep(&self) {
         let text = serde_json::to_string(&self.away).unwrap_or_default();
-        if let Err(e) = crate::state::write_atomic(&self.path, &text) {
+        if let Err(e) = crate::kept::write(&self.path, &text) {
             eprintln!("weft: could not keep {}: {e}", self.path.display());
         }
     }

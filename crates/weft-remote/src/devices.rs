@@ -107,7 +107,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 32 random bytes, base64url.
+/// 32 random bytes, as they may stand in a URL's path or a file's name.
 pub fn random_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system's randomness");
@@ -137,7 +137,12 @@ impl Devices {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("devices.toml");
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let table: toml::Table = text.parse().unwrap_or_default();
+        let table: toml::Table = text.parse().unwrap_or_else(|e| {
+            // Beside it, so that the next save does not end what it held.
+            let aside = std::fs::rename(&path, dir.join("devices.toml.unreadable"));
+            eprintln!("weft: devices.toml is unreadable ({e}); put aside: {}", aside.is_ok());
+            toml::Table::new()
+        });
         let list = table
             .get("device")
             .and_then(toml::Value::as_array)
@@ -236,6 +241,19 @@ mod tests {
         let payload = Base64UrlUnpadded::encode_string(json.to_string().as_bytes());
         let signature = key.sign(payload.as_bytes());
         format!("{payload}.{}", Base64UrlUnpadded::encode_string(&signature.to_bytes()))
+    }
+
+    #[test]
+    fn devices_that_cannot_be_read_are_kept_beside_the_next() {
+        let dir = std::env::temp_dir().join(format!("weft-devices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("devices.toml"), "[[device]\nid = 1").unwrap();
+        let mut devices = Devices::load(&dir);
+        devices.allow("d_1", "Phone", "octo", 1);
+        devices.save().unwrap();
+        let aside = std::fs::read_to_string(dir.join("devices.toml.unreadable")).unwrap();
+        assert_eq!(aside, "[[device]\nid = 1");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

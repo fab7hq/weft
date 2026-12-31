@@ -168,6 +168,42 @@ impl Client {
     }
 }
 
+/// What Weft does by itself, with no agent, is finished first: here the first
+/// commit of a folder, held by a hook of the person's.
+#[test]
+fn an_update_waits_for_what_weft_is_doing() {
+    let m = Machine::new();
+    let project = m.home.join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let (hooks, go) = (m.home.join("hooks"), m.home.join("go"));
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = format!("#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n", go.display());
+    std::fs::write(hooks.join("pre-commit"), hook).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(hooks.join("pre-commit"), mode).unwrap();
+    let git =
+        format!("[user]\n\tname = t\n\temail = t@t\n[core]\n\thooksPath = {}\n", hooks.display());
+    std::fs::write(m.home.join(".gitconfig"), git).unwrap();
+
+    m.serve();
+    let mut c = Client::open(&m.socket, &project);
+    c.answer(Call::Prepare).unwrap();
+    m.install("b");
+    let program = m.versions.join("b/weft").to_string_lossy().into_owned();
+    c.answer(Call::Update { version: "99.0.0".into(), program }).unwrap();
+    assert!(!c.closed_within(Duration::from_millis(1500)), "it is at work: it waits");
+    std::fs::write(&go, "").unwrap();
+    assert!(c.closed_within(Duration::from_secs(10)), "it did not start again");
+    m.wait_live();
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%s"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout), "init\n", "it was finished");
+    let _ = Client::open(&m.socket, &project).answer(Call::Shutdown);
+}
+
 #[test]
 fn an_update_waits_for_the_last_agent_and_the_daemon_becomes_the_new_version() {
     let m = Machine::new();

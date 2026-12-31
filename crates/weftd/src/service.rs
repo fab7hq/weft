@@ -22,6 +22,9 @@ pub const MANAGED: &str = "WEFT_SERVICE";
 /// How long `weft` waits for the daemon a service starts to listen.
 pub const START_WITHIN: Duration = Duration::from_secs(5);
 
+/// How long the system's own tool may take.
+const TOOL_WITHIN: Duration = Duration::from_secs(20);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
     /// macOS: an agent in `~/Library/LaunchAgents`.
@@ -136,11 +139,7 @@ impl Service {
     /// service already runs, which loading again must not stop.
     pub fn install(&self, program: &Path, path: &str, managed: bool) -> Result<(), String> {
         let file = self.file();
-        let dir = file.parent().expect("a folder");
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let fresh = file.with_extension("new");
-        std::fs::write(&fresh, self.text(program, path))
-            .and_then(|()| std::fs::rename(&fresh, &file))
+        crate::kept::write(&file, self.text(program, path))
             .map_err(|e| format!("{}: {e}", file.display()))?;
         match self.system {
             System::Launchd => {
@@ -222,10 +221,7 @@ impl Service {
 
     fn run(&self, tool: &str, args: &[&str]) -> Result<(), String> {
         let program = self.tools.as_ref().map_or_else(|| PathBuf::from(tool), |d| d.join(tool));
-        let out = Command::new(&program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
+        let out = crate::outside::finished(Command::new(&program).args(args), b"", TOOL_WITHIN)
             .map_err(|e| format!("{tool} could not run: {e}"))?;
         if out.status.success() {
             return Ok(());

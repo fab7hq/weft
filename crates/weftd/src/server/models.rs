@@ -50,8 +50,7 @@ fn file(config: &Path) -> PathBuf {
 
 impl Kept {
     pub(super) fn read(config: &Path) -> Self {
-        let text = std::fs::read_to_string(file(config)).unwrap_or_default();
-        Kept { said: serde_json::from_str(&text).unwrap_or_default(), ..Default::default() }
+        Kept { said: crate::kept::json(&file(config)).unwrap_or_default(), ..Default::default() }
     }
 
     pub(super) fn of(&self, harness: &str, account: &str) -> Option<&Offers> {
@@ -166,7 +165,7 @@ impl Session {
             return;
         }
         let text = serde_json::to_string_pretty(&said).unwrap_or_default();
-        if let Err(e) = crate::state::write_atomic(&file(&self.config), &text) {
+        if let Err(e) = crate::kept::write(&file(&self.config), &text) {
             eprintln!("weft: the apps' models are not kept: {e}");
         }
         let before = self.models.all(&self.accounts.all);

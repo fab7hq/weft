@@ -75,6 +75,11 @@ impl Voice {
         }
     }
 
+    /// Whether a language is on its way.
+    pub(super) fn downloads(&self) -> bool {
+        !self.coming.is_empty()
+    }
+
     /// Let go of what reading held, once it was not used for a while.
     pub(super) fn rest(&self) {
         self.local.rest();

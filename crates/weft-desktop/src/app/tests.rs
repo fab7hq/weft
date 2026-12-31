@@ -306,6 +306,16 @@ fn home_with(state: WeftState) -> tempfile::TempDir {
     tmp
 }
 
+#[test]
+fn a_state_that_cannot_be_read_is_kept_beside_the_next_one() {
+    let tmp = home_with(WeftState::default());
+    let weft = tmp.path().join(".fab7/weft");
+    std::fs::write(weft.join("state.json"), "{\"open_projects\": [").unwrap();
+    save_state_to_home(tmp.path(), &load_state_from_home(tmp.path())).unwrap();
+    let aside = std::fs::read_to_string(weft.join("state.json.unreadable")).unwrap();
+    assert_eq!(aside, "{\"open_projects\": [");
+}
+
 pub(crate) fn sample_app(turbo: bool) -> (tempfile::TempDir, WeftDesktopApp) {
     let tmp = home_with(WeftState {
         open_projects: vec![PathBuf::from("/work/weft")],
@@ -393,7 +403,7 @@ fn restores_window_bounds_and_open_projects_from_durable_state_json() {
     let tmp = home_with(initial);
     let home = tmp.path().to_path_buf();
 
-    let mut app = WeftDesktopApp::new(home.clone(), "studio");
+    let mut app = WeftDesktopApp::new(home, "studio");
     assert_eq!(app.store.clients.len(), 2);
     assert_eq!(app.store.clients[0].name, "weft");
     assert_eq!(app.store.clients[1].name, "docs");
@@ -870,7 +880,7 @@ fn what_is_kept_for_a_gone_agent_or_a_closed_project_goes() {
     app.store.clients[0].panes = vec![PaneView::new(1, "claude".into())];
     app.store.clients[0].opened = true;
     let elsewhere = PathBuf::from("/work/closed");
-    for key in [(weft(), 1), (weft(), 7), (elsewhere.clone(), 1)] {
+    for key in [(weft(), 1), (weft(), 7), (elsewhere, 1)] {
         app.store.conversations.insert(key.clone(), Vec::new());
         app.typing.messages.insert(key, TextField::new(Shape::Line));
     }
@@ -1195,7 +1205,7 @@ fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
         (WindowAct::ToggleMenu.into(), "menu popover"),
         (WindowAct::ToggleNotices.into(), "notifications"),
     ] {
-        app.dispatch(open.clone());
+        app.dispatch(open);
         let mut drawn = Vec::new();
         order(&app.render(), &mut drawn);
         let at = |l: &str| drawn.iter().position(|d| d == l);
@@ -1240,6 +1250,33 @@ fn the_menu_and_quit() {
     assert!(bar.find_layer("btn Stop agents and quit").is_some());
     app.dispatch(BarAct::LeaveRunningAndQuit);
     assert!(app.quit_requested);
+}
+
+/// What each button of the quit question asks of the daemon: Close and Leave
+/// running nothing, Stop that all in the project ends.
+#[test]
+fn quitting_stops_everything_or_nothing_as_picked() {
+    for (act, quits, stops) in [
+        (BarAct::Cancel, false, false),
+        (BarAct::LeaveRunningAndQuit, true, false),
+        (BarAct::StopAgentsAndQuit, true, true),
+    ] {
+        let (_tmp, mut app, mut wire) = wired_app();
+        start(&mut app, &mut wire, "claude");
+        wire.calls();
+        app.dispatch(WindowAct::RequestQuit);
+        assert!(!app.quit_requested && wire.calls().is_empty(), "asked first");
+        app.dispatch(act.clone());
+        assert_eq!((app.quit_requested, &app.dialogs.bar), (quits, &BottomBarState::None));
+        // The window goes at once: what was asked is written before.
+        for c in &mut app.store.clients {
+            c.detach();
+        }
+        let asked: Vec<Call> = wire.calls().into_iter().map(|(_, c)| c).collect();
+        assert_eq!(asked.contains(&Call::StopProject), stops, "{act:?}: {asked:?}");
+        assert_eq!(asked.last(), Some(&Call::Detach), "{act:?}: {asked:?}");
+        assert_eq!(asked.len(), if stops { 3 } else { 1 }, "{act:?}: {asked:?}");
+    }
 }
 
 #[test]
@@ -1333,7 +1370,7 @@ fn harness_files_are_the_daemons_and_never_read_from_disk_to_draw() {
 #[test]
 fn every_word_the_views_use_is_in_the_table() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![src.clone()];
+    let mut files = vec![src];
     let mut missing = Vec::new();
     while let Some(p) = files.pop() {
         if p.is_dir() {
@@ -2175,7 +2212,6 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
         outputs: &[rd1],
         planned: &planned,
         done: &done,
-        checks_running: &["npm test".to_string()],
     });
     let mut judge = PaneView::new(9, "claude".into());
     (judge.judge, judge.turn) = (Some("evl_3".into()), Some(Turn::Working));
@@ -2196,7 +2232,6 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
         "Reading again where unsure",
         "Questions for your Seal, if needed",
         "claude is reading · Watch ›",
-        "npm test is running",
     ] {
         assert!(text.contains(said), "{said} in {text}");
     }
@@ -3612,6 +3647,6 @@ fn a_button_waits_for_its_own_act_and_no_other() {
     assert!(app.acts.is_empty(), "and is forgotten");
     // What only reads holds no button.
     let read = Action::from(SheetAct::TryAgain { project: root, then: Then::Past });
-    app.dispatch(read.clone());
+    app.dispatch(read);
     assert!(app.acts.is_empty(), "a read is no act");
 }

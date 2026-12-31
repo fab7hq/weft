@@ -105,32 +105,10 @@ pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
     out
 }
 
-/// The gutter as SVG, [`width`] wide and a row's height per row.
-pub fn svg(rows: &Rows, look: Look) -> String {
-    framed(rows, look, 0.0, look.row * rows.lines.len() as f32)
-}
-
 /// Row `i`'s part of the gutter, a row high: what a row draws beside it
 /// when something sits between it and the next.
 pub fn slice(rows: &Rows, look: Look, i: usize) -> String {
     framed(rows, look, look.row * i as f32, look.row)
-}
-
-/// Where the lines go on down past the bottom of row `i`: the x of each,
-/// and whether it is dashed. Between two rows a line only runs straight down.
-pub fn crossing(rows: &Rows, look: Look, i: usize) -> Vec<(f32, bool)> {
-    let y = look.row * (i + 1) as f32;
-    let mut out = Vec::new();
-    for s in shapes(rows, look) {
-        let Shape::Path { points, dashed } = s else { continue };
-        for w in points.windows(2) {
-            let ((xa, ya), (xb, yb)) = (w[0], w[1]);
-            if xa == xb && ya.min(yb) < y && y < ya.max(yb) && !out.contains(&(xa, dashed)) {
-                out.push((xa, dashed));
-            }
-        }
-    }
-    out
 }
 
 fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
@@ -258,8 +236,6 @@ mod tests {
     fn what_sits_under_a_row_has_the_lines_that_go_on_past_it_and_no_more() {
         // Under the scout (row 1, its bottom at 80): its own lane, the fork
         // to the analyst, and the findings coming back, dashed.
-        assert_eq!(crossing(&team(), PAGE, 1), [(34.0, false), (18.0, false), (42.0, true)]);
-        assert!(crossing(&team(), PAGE, 3).is_empty(), "nothing past the last step");
         let slice = slice(&team(), PAGE, 1);
         assert!(slice.contains(r#"height="40" viewBox="0 40 48 40""#), "{slice}");
     }
@@ -278,10 +254,6 @@ mod tests {
                 Shape::Dot { x: 30.0, y: 130.0, fill: palette::TEAL },
                 Shape::Ring { x: 16.0, y: 182.0, missing: false },
             ]
-        );
-        let svg = svg(&team(), PANEL);
-        assert!(
-            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="44" height="260""#)
         );
     }
 }

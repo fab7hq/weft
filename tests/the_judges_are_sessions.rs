@@ -394,7 +394,7 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
                     std::fs::write(&out, r#"{"not": "an answer"}"#).unwrap();
                     let said = api::eval_submit(&ws, &task, &out).expect("submitted");
                     assert_eq!(said.outcome, api::Outcome::Refused);
-                    refused = Some(task.clone());
+                    refused = Some(task);
                     go(&dir, pane);
                     continue;
                 }
@@ -403,7 +403,7 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
                     let env = beside(&dir, "pane", pane);
                     let pid = env.lines().find_map(|l| l.strip_prefix("PID=")).expect("a pid");
                     std::process::Command::new("kill").arg(pid).status().unwrap();
-                    exited = Some(task.clone());
+                    exited = Some(task);
                     continue;
                 }
                 let file = out.to_string_lossy().replace("/out/", "/tasks/");

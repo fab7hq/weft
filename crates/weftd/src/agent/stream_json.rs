@@ -16,7 +16,7 @@ use super::{
 };
 use crate::turns::now_millis;
 
-pub struct StreamJson {
+pub(super) struct StreamJson {
     how: Headless,
     /// The session's id, once it is known.
     session: Option<String>,
@@ -72,7 +72,7 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 impl StreamJson {
-    pub fn new(how: Headless, start: Start) -> Self {
+    pub(super) fn new(how: Headless, start: Start) -> Self {
         StreamJson {
             how,
             session: start.resume,

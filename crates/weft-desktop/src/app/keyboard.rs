@@ -355,8 +355,7 @@ impl WeftDesktopApp {
             self.dialogs.openers.push((was, on));
         }
         let mut back = None;
-        while self.dialogs.openers.last().is_some_and(|(level, _)| *level >= now) {
-            let (level, opener) = self.dialogs.openers.pop().unwrap();
+        while let Some((level, opener)) = self.dialogs.openers.pop_if(|(level, _)| *level >= now) {
             back = opener.filter(|_| level == now);
         }
         if let Some(opener) = back {

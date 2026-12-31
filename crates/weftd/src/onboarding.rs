@@ -482,7 +482,7 @@ mod tests {
         );
         assert_eq!(v.rows[0].state, State::Ready { version: None });
         assert_eq!(states, [("stub".to_string(), weft_core::readiness::Readiness::Ready)]);
-        let mut gone = h.clone();
+        let mut gone = h;
         gone.program = dir.join("nothing-here").display().to_string();
         let Looked { view: v, .. } = look(
             &Machine,
@@ -520,7 +520,7 @@ mod tests {
         let behind = look(Some("99.0.0"), false);
         assert_eq!(behind.weft, format!("{now} → 99.0.0"));
         // Updating Weft is the person's: it marks Updates, and Proceed runs nothing for it.
-        assert!(behind.weft_behind && behind.needs_anything() && !behind.proceeds());
+        assert!(behind.weft_behind && !behind.proceeds());
         assert_eq!(behind.weft_latest.as_deref(), Some("99.0.0"));
         let waiting = look(Some("99.0.0"), true);
         assert_eq!(waiting.weft, "99.0.0 is installed: it starts when no agent is running");

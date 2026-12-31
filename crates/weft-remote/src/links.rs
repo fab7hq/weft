@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::devices::random_token;
 use crate::socket::ORIGIN;
 
 /// How long a link serves its file after it was last used.
@@ -48,7 +49,7 @@ impl Links {
     }
 
     fn add(&self, file: &Path, takes: Option<u64>, device: &str) -> String {
-        let token = random();
+        let token = random_token();
         let mut links = self.0.lock().expect("links");
         links.retain(|_, l| l.used.elapsed() < LAPSE);
         let (file, device) = (file.to_path_buf(), device.to_string());
@@ -78,14 +79,6 @@ impl Links {
     pub fn forget(&self, device: &str) {
         self.0.lock().expect("links").retain(|_, l| l.device != device);
     }
-}
-
-/// 32 random bytes, as they may stand in a URL's path or a file's name.
-pub fn random() -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).expect("the system's randomness");
-    Base64UrlUnpadded::encode_string(&raw)
 }
 
 /// Whether a connection's first bytes ask for a link rather than the
@@ -204,7 +197,7 @@ fn keep(mut body: impl Read, file: &Path, size: u64) -> Result<(), u16> {
     }
     let dir = file.parent().ok_or(500u16)?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| 500u16)?;
-    let part = dir.join(format!(".{}", random()));
+    let part = dir.join(format!(".{}", random_token()));
     let kept = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part);
     // One byte more than it may have tells one that is too long.
     let kept = kept.map_err(|_| 500u16).and_then(|mut out| {
@@ -468,7 +461,7 @@ mod tests {
         let part = answer(&get(&link, Some("bytes=10-19")), &links);
         assert_eq!(part.status, 206);
         assert_eq!(header(&part, "Content-Range"), Some("bytes 10-19/1000"));
-        assert_eq!(part.body, Some((file.clone(), 10, 10)));
+        assert_eq!(part.body, Some((file, 10, 10)));
 
         let past = answer(&get(&link, Some("bytes=5000-")), &links);
         assert_eq!((past.status, header(&past, "Content-Range")), (416, Some("bytes */1000")));

@@ -12,3 +12,6 @@
 *.key
 .DS_Store
 .playwright-mcp/
+
+# The map of the code, made on each computer.
+/.spannercg/

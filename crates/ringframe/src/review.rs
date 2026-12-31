@@ -244,14 +244,7 @@ pub(crate) fn open(
     let opened = prepare(ws, &eval_id, args, last.as_ref(), progress)
         .and_then(|prepared| store::locked(ws, || record(ws, args, last.as_ref(), prepared)));
     match &opened {
-        Ok(e) if e["id"] == eval_id.as_str() => {
-            let checks: Vec<String> = array_of(&evaluate::load_brief(ws, &eval_id)?, "checks")
-                .iter()
-                .filter_map(|c| c.as_str().map(str::to_string))
-                .collect();
-            // Fail-safe: an Eval whose checks cannot start goes on without them.
-            let _ = crate::checks::start(ws, &eval_id, &checks);
-        }
+        Ok(e) if e["id"] == eval_id.as_str() => {}
         // Nothing in the ledger names what was prepared.
         _ => {
             let _ = std::fs::remove_dir_all(ws.rf_dir().join(format!("evals/{eval_id}")));
@@ -371,7 +364,6 @@ fn prepare(
     let brief = json!({
         "schema": UNIT_BRIEF_SCHEMA, "eval_id": eval_id, "time": sessions::now(),
         "workspace": ws.describe(), "unit": unit, "anchor": start, "subject": subject,
-        "checks": evaluate::stated_checks(&view, &[said(false)]),
         "asked_before": asked_before, "facts": unit["checks"], "limitations": limitations,
         "agents": args.agents.clone().unwrap_or_else(|| json!({})), "evidence": evidence,
         "judges": tasks::judges(args.deny.as_ref()), "decisions": known.decisions,

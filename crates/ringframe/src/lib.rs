@@ -1,11 +1,12 @@
 //! RingFrame's core: the record, and the commands that write it.
 
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod api;
 pub mod ask;
 pub mod changes;
-pub mod checks;
 pub mod cli;
 pub mod config;
 pub mod decisions;
@@ -13,7 +14,8 @@ pub mod digest;
 pub mod documents;
 pub mod evaluate;
 pub mod evidence;
-pub mod history;
+#[cfg(test)]
+mod history;
 pub mod ids;
 pub mod knowledge;
 pub mod output;

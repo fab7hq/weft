@@ -425,7 +425,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("resume.nothing", "Nothing to resume: this session never held a conversation."),
     ("agent.ended", "{harness} has ended. Its work is still on the list."),
     // The Eval view.
-    ("eval_view.test_running", "{check} is running"),
     ("eval_view.watch", "Watch ›"),
     // A session's Eval line, above its message field.
     ("session.ended", "ended"),
@@ -839,6 +838,13 @@ pub const WORDS: &[(&str, &str)] = &[
         "web.refused.signed_out",
         "{machine} is not signed in to Weft. On {machine}, open ☰ › Remote… and sign in with the code it shows at github.com/login/device.",
     ),
+    (
+        "web.offline.why",
+        "Weft needs the network to reach your machines. It will try again when you are back online.",
+    ),
+    ("web.unreachable.label", "Waiting for the machine"),
+    ("web.update.label", "An update waiting"),
+    ("web.tabs", "Tabs"),
     ("web.try_again", "Try again"),
     ("web.reload", "Reload"),
     ("web.reopened", "reopened"),
@@ -1411,6 +1417,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.coach_off", "Two changes undone: it no longer coaches on its own"),
     // A change its round ended on without a word of why.
     ("team.coach_unsaid", "A change it did not explain"),
+    ("team.coach_held", "The coach did not start: Git did not commit the team's files"),
     ("team.coach_failed", "The coach's change did not read, twice"),
     ("team.short_minutes", "{n}m"),
     ("team.short_hours", "{n}h"),

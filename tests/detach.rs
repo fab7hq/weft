@@ -477,7 +477,7 @@ fn a_staged_prompt_reaches_every_client_and_is_answered_once() {
     assert_eq!(what, "Ready to send to codex");
 
     // The second client answers. The first is told.
-    two.send(Call::Resolve { pending: id_two.clone(), yes: true });
+    two.send(Call::Resolve { pending: id_two, yes: true });
     assert_eq!(one.wait_for_resolved(), (id_one.clone(), true));
     typed(&socket, 0, "ship the endpoint");
 
@@ -501,7 +501,7 @@ fn a_second_window_is_offered_the_projects_the_first_opened() {
     let config = home.join("config.toml");
     let socket = protocol::private_socket("weft-projects");
     let listening = socket.clone();
-    let serving = config.clone();
+    let serving = config;
     std::thread::spawn(move || {
         let _ = server::Session::serve(&listening, &serving);
     });
@@ -673,7 +673,7 @@ fn a_daemon_killed_with_two_projects_open_reopens_both() {
 
     let started = weftd::turns::now_millis();
     let (mut daemon, socket) = real_daemon(&home);
-    assert_eq!(listed(&home), [one.clone(), two.clone()], "both open again");
+    assert_eq!(listed(&home), [one.clone(), two], "both open again");
     let remote = Client::attach_as(&socket, &one, 24, 80, "weft-remote/0.2.0");
     let since = remote.opened["reopened"].as_i64().expect("reopened, with when");
     assert!(since >= started, "{since} is when this daemon started");

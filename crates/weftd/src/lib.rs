@@ -5,6 +5,8 @@
 //! holds what is waiting on a person. Every rule it applies comes from
 //! [`weft_core`]; nothing is decided twice.
 
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::too_many_lines))]
+
 pub mod accounts;
 pub mod acts;
 pub mod agent;
@@ -14,6 +16,7 @@ pub mod fab7;
 pub mod files;
 pub mod forward;
 pub mod harness;
+mod kept;
 pub mod ledger;
 pub mod listen;
 pub mod login_path;

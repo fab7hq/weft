@@ -90,6 +90,9 @@ pub fn reads_overrides(layers: &str) -> Result<(), Error> {
 
 /// RingFrame's own exit code for "refused by a rule", as its help documents.
 const REFUSED_BY_A_RULE: i32 = 2;
+/// The ledger was in use, or the disk did not take it: the same call may well
+/// be taken next time.
+pub const PASSING: i32 = 3;
 
 /// Set the project up for RingFrame, as a person would with `ringframe init`,
 /// and say what it still needs if RingFrame refused. A hook never makes the
@@ -120,13 +123,6 @@ pub fn observe(
     api::observe_prompt(&workspace(project)?, &seen, prompt).map_err(refused)
 }
 
-/// The checks RingFrame still runs for an Eval; none when the project cannot
-/// be opened.
-pub fn checks_running(project: &Path, eval_id: &str) -> Vec<String> {
-    workspace(project).map(|ws| api::eval_checks_running(&ws, eval_id)).unwrap_or_default()
-}
-
-/// The workspace at `project`, as RingFrame opens one.
 /// The plans this project holds, by path (`plans/<slug>/plan.md`).
 pub fn plans(project: &Path) -> Vec<String> {
     let Ok(ws) = workspace(project) else { return Vec::new() };
@@ -134,17 +130,22 @@ pub fn plans(project: &Path) -> Vec<String> {
     held.iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect()
 }
 
+/// The workspace at `project`, as RingFrame opens one.
 fn workspace(project: &Path) -> Result<api::Workspace, Error> {
     api::workspace(project).map_err(refused)
 }
 
 /// A refusal from the crate, said in RingFrame's own words.
 fn refused(e: api::Error) -> Error {
+    let code = match e.code() {
+        "ledger.lock_timeout" | "ledger.io" => PASSING,
+        _ => REFUSED_BY_A_RULE,
+    };
     let message = match &e {
         api::Error::Refused { detail, .. } => detail.clone(),
         other => other.to_string(),
     };
-    Error::Refused { code: REFUSED_BY_A_RULE, message }
+    Error::Refused { code, message }
 }
 
 /// Who acts through Weft, beyond the person: the worktree it was done in and
@@ -509,9 +510,6 @@ pub(crate) mod tests {
         panic!("the Eval did not settle");
     }
 
-    /// A reader's answer to a task file: the requirements quoting the Ask's
-    /// words; every unit serving the first requirement; every requirement
-    /// unknown, with what would settle it.
     /// A question reader's answer, from its brief: each item in a question
     /// of its own, of the first kind it allows; a `what_did_you_mean` quotes
     /// the start of the first Ask.
@@ -546,6 +544,9 @@ pub(crate) mod tests {
         serde_json::json!({"questions": questions})
     }
 
+    /// A reader's answer to a task file: the requirements quoting the Ask's
+    /// words; every unit serving the first requirement; every requirement
+    /// unknown, with what would settle it.
     fn answer(kind: &str, file: &Value) -> Value {
         let list = |key: &str| file[key].as_array().cloned().unwrap_or_default();
         if kind == "question" {

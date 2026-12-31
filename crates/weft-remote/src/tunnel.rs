@@ -255,9 +255,15 @@ fn run_once(
     if let Some(file) = pid {
         let _ = std::fs::write(file, child.id().to_string());
     }
-    *slot.lock().expect("tunnel") = Some(child);
-    if stopped.load(Ordering::SeqCst) {
-        return "stopped".into();
+    {
+        let mut slot = slot.lock().expect("tunnel");
+        // Dropped while it started: nobody is left to end it but here.
+        if stopped.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return "stopped".into();
+        }
+        *slot = Some(child);
     }
     // Every line is read to the end, so the program never blocks on a full
     // pipe; the first address is the one.

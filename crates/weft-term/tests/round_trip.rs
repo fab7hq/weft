@@ -1,14 +1,14 @@
 //! Recorded harness output, fed in the chunks the daemon's reader sees: a
-//! second terminal fed only `formatted` and then each `diff` shows the same
-//! screen after every chunk, and the text is the text vt100 showed for the
-//! same bytes (the goldens in weftd's fixtures).
+//! fresh terminal fed `formatted` shows the same screen after every chunk, and
+//! the text is the text vt100 showed for the same bytes (the goldens in
+//! weftd's fixtures).
 //!
 //! vt100 kept the spaces a program wrote at the end of a row; an emulator
 //! cell does not know it was written, so rows end at their last character.
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use weft_term::Term;
 
 const CHUNK: usize = 128;
@@ -21,54 +21,18 @@ fn quiet(rows: u16, cols: u16) -> Term {
     Term::new(rows, cols, 0, |_| {})
 }
 
-/// Feed `bytes` chunk by chunk; after each, bring a device up to date with
-/// frames alone and check it shows what the pane shows. The frames, with the
-/// text after each, are `<name>.frames.json`, for the web app's test to draw
-/// the same frames in xterm.js and compare; `WEFT_WRITE_FRAMES=1` writes them.
+/// Feed the bytes chunk by chunk: after each, a fresh terminal given
+/// `formatted` shows what this one shows.
 fn round_trip(name: &str, rows: u16, cols: u16) {
     let bytes = std::fs::read(fixtures().join(format!("{name}.bin"))).unwrap();
     let mut pane = quiet(rows, cols);
-    let mut device = quiet(rows, cols);
-    let mut last = None;
-    let mut frames = Vec::new();
     for (n, chunk) in bytes.chunks(CHUNK).enumerate() {
         pane.feed(chunk);
-        let (full, frame) = match last.as_ref().and_then(|l| pane.diff(l)) {
-            Some(frame) => (false, frame),
-            None => {
-                device = quiet(rows, cols);
-                (true, pane.formatted(0))
-            }
-        };
-        device.feed(&frame);
-        assert_eq!(device.snapshot(), pane.snapshot(), "{name} chunk {n}");
-        // Keys in sorted order: the file is the same whether serde_json keeps
-        // a map's order or sorts it, which depends on the build.
-        frames.push(json!({
-            "alternate": pane.alt_screen(),
-            "bytes": weft_proto::screen_json(&weft_proto::OpenScreen {
-                pane: 0,
-                seq: 0,
-                rows,
-                cols,
-                bytes: frame.clone(),
-            })["bytes"],
-            "contents": pane.contents(),
-            "full": full,
-        }));
-        last = Some(pane.snapshot());
-    }
-    assert!(frames.iter().filter(|f| f["full"] == false).count() > 0, "{name}: differences");
-    let written = json!({"cols": cols, "frames": frames, "rows": rows});
-    let text = serde_json::to_string_pretty(&written).unwrap() + "\n";
-    let path = fixtures().join(format!("{name}.frames.json"));
-    if std::env::var_os("WEFT_WRITE_FRAMES").is_some() {
-        std::fs::write(&path, text).unwrap();
-    } else {
-        assert!(
-            std::fs::read_to_string(&path).ok() == Some(text),
-            "{name}.frames.json is stale: WEFT_WRITE_FRAMES=1 cargo test -p weft-term --test round_trip"
-        );
+        let written = pane.formatted(0);
+        let mut device = quiet(rows, cols);
+        device.feed(&written);
+        assert_eq!(device.contents(), pane.contents(), "{name} chunk {n}");
+        assert!(device.formatted(0) == written, "{name} chunk {n}");
     }
 }
 

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::turns::now_millis;
 
-pub struct AppServer {
+pub(super) struct AppServer {
     start: Start,
     thread: Option<String>,
     turn: Option<String>,
@@ -75,7 +75,7 @@ const HOOKS: &str = "hooks";
 const LEFT: &str = "left ";
 
 impl AppServer {
-    pub fn new(start: Start) -> Self {
+    pub(super) fn new(start: Start) -> Self {
         AppServer {
             plans: start.resume.is_some(),
             start,
@@ -139,7 +139,9 @@ impl AppServer {
             return Heard { events: command_done(id, refused, rests), send: Vec::new() };
         }
         if let Some(why) = refused {
-            return Event::Refused(why).into();
+            let begins = matches!(message["id"].as_u64(), Some(INITIALIZE | THREAD));
+            // Without a thread it never works: it says why, and is over.
+            return if begins { Event::Gone(why) } else { Event::Refused(why) }.into();
         }
         let result = &message["result"];
         if let Some(thread) = message["id"].as_str().and_then(|id| id.strip_prefix(LEFT)) {
@@ -448,7 +450,7 @@ fn turn_ended(turn: &Value) -> End {
 }
 
 /// What asks for the account, with no thread opened.
-pub fn asks_account() -> Vec<Value> {
+pub(super) fn asks_account() -> Vec<Value> {
     vec![
         json!({"id": 1, "method": "initialize", "params": {"clientInfo": client()}}),
         json!({"method": "initialized", "params": {}}),
@@ -457,7 +459,7 @@ pub fn asks_account() -> Vec<Value> {
 }
 
 /// With a provider of the person's own, no account is needed.
-pub fn signed_out(account: &Value) -> bool {
+pub(super) fn signed_out(account: &Value) -> bool {
     account["account"].is_null() && account["requiresOpenaiAuth"] == true
 }
 

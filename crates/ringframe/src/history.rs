@@ -10,7 +10,7 @@ use crate::evaluate::{array_of, str_of};
 use crate::workspace::Workspace;
 use crate::{ask, evaluate, store};
 
-pub const SCHEMA: &str = "ringframe.history/1";
+const SCHEMA: &str = "ringframe.history/1";
 
 pub(crate) fn read(ws: &Workspace) -> Result<Value, AskError> {
     let events = store::events(ws)?;

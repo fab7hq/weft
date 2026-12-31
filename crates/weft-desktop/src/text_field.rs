@@ -108,6 +108,7 @@ impl TextField {
         text_keys::edit(system, chord).map(|e| self.apply(e))
     }
 
+    /// Do one edit, and say what came of it.
     pub fn apply(&mut self, edit: Edit) -> Outcome {
         let before = (self.selection.clone(), self.reversed);
         if !matches!(edit, Edit::Up | Edit::Down | Edit::SelectUp | Edit::SelectDown) {
@@ -141,14 +142,7 @@ impl TextField {
             | Edit::LineEnd
             | Edit::Start
             | Edit::End => {
-                self.typing = false;
-                let to = match (edit, self.selection.is_empty()) {
-                    (Edit::Left, false) => self.selection.start,
-                    (Edit::Right, false) => self.selection.end,
-                    _ => self.target(edit),
-                };
-                self.reversed = false;
-                self.selection = to..to;
+                self.move_caret(edit);
                 moved(self)
             }
             Edit::SelectLeft
@@ -176,41 +170,61 @@ impl TextField {
             | Edit::DeleteForward
             | Edit::DeleteWordBack
             | Edit::DeleteWordForward
-            | Edit::DeleteLineBack => {
-                let range = if self.selection.is_empty() {
-                    let at = self.cursor();
-                    match edit {
-                        Edit::DeleteBack => self.previous(at)..at,
-                        Edit::DeleteForward => at..self.next(at),
-                        Edit::DeleteWordBack => self.word_left(at)..at,
-                        Edit::DeleteWordForward => at..self.word_right(at),
-                        _ => self.line_start(at)..at,
-                    }
-                } else {
-                    self.selection.clone()
-                };
-                if range.is_empty() {
-                    return Outcome::Nothing;
-                }
-                self.typing = false;
-                self.replace(Some(range), "", false);
-                Outcome::Changed
-            }
-            Edit::Copy | Edit::Cut => {
-                if self.selection.is_empty() {
-                    return Outcome::Nothing;
-                }
-                let taken = self.text[self.selection.clone()].to_string();
-                if edit == Edit::Cut {
-                    self.typing = false;
-                    self.replace(None, "", false);
-                }
-                Outcome::Copy(taken)
-            }
+            | Edit::DeleteLineBack => self.delete(edit),
+            Edit::Copy | Edit::Cut => self.take(edit == Edit::Cut),
             Edit::Paste => Outcome::Paste,
             Edit::Undo => self.step(true),
             Edit::Redo => self.step(false),
         }
+    }
+
+    /// The caret goes where `edit` says; with something selected, Left and
+    /// Right go to its ends.
+    fn move_caret(&mut self, edit: Edit) {
+        self.typing = false;
+        let to = match (edit, self.selection.is_empty()) {
+            (Edit::Left, false) => self.selection.start,
+            (Edit::Right, false) => self.selection.end,
+            _ => self.target(edit),
+        };
+        self.reversed = false;
+        self.selection = to..to;
+    }
+
+    /// What is selected goes, or, with nothing selected, what `edit` names
+    /// beside the caret.
+    fn delete(&mut self, edit: Edit) -> Outcome {
+        let range = if self.selection.is_empty() {
+            let at = self.cursor();
+            match edit {
+                Edit::DeleteBack => self.previous(at)..at,
+                Edit::DeleteForward => at..self.next(at),
+                Edit::DeleteWordBack => self.word_left(at)..at,
+                Edit::DeleteWordForward => at..self.word_right(at),
+                _ => self.line_start(at)..at,
+            }
+        } else {
+            self.selection.clone()
+        };
+        if range.is_empty() {
+            return Outcome::Nothing;
+        }
+        self.typing = false;
+        self.replace(Some(range), "", false);
+        Outcome::Changed
+    }
+
+    /// What is selected, for the clipboard; `cut` takes it out of the field.
+    fn take(&mut self, cut: bool) -> Outcome {
+        if self.selection.is_empty() {
+            return Outcome::Nothing;
+        }
+        let taken = self.text[self.selection.clone()].to_string();
+        if cut {
+            self.typing = false;
+            self.replace(None, "", false);
+        }
+        Outcome::Copy(taken)
     }
 
     /// Typed characters, in place of the selection.

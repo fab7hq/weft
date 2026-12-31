@@ -109,16 +109,10 @@ impl WeftDesktopApp {
         views.iter().find(makes).map(|v| v.weave.clone()).unwrap_or_default()
     }
 
+    /// What a button of a team's pages does.
     pub(super) fn team_act(&mut self, a: TeamAct) {
         match a {
-            TeamAct::Show { project, weave } => {
-                self.leave_team_edit();
-                // A team's page opens with no file beside it.
-                let sheet = |v: &crate::files::Viewer| v.project == project && v.pane == SHEET;
-                self.files.viewers.retain(|v| !sheet(v));
-                (self.team.notice, self.team.earlier) = (None, false);
-                self.places.open(ActiveSheet::Team { project, weave });
-            }
+            TeamAct::Show { project, weave } => self.show_team(project, weave),
             TeamAct::New(project) => {
                 self.leave_team_edit();
                 self.team.harness = None;
@@ -138,16 +132,9 @@ impl WeftDesktopApp {
                 let verb = WeaveVerb::Make { folder, harness, name: Some(weave.clone()) };
                 self.weave_verb(&project, &weave, verb);
             }
-            TeamAct::Stop | TeamAct::StopTest | TeamAct::Start => {
-                let Some((root, name)) = self.team_open() else { return };
-                let folder = Self::folder(&root);
-                let verb = match a {
-                    TeamAct::Stop => WeaveVerb::Stop { folder, name: name.clone() },
-                    TeamAct::StopTest => WeaveVerb::StopTest { folder, name: name.clone() },
-                    _ => WeaveVerb::Run { folder, name: name.clone() },
-                };
-                self.weave_verb(&root, &name, verb);
-            }
+            TeamAct::Stop => self.run_verb(|folder, name| WeaveVerb::Stop { folder, name }),
+            TeamAct::StopTest => self.run_verb(|folder, name| WeaveVerb::StopTest { folder, name }),
+            TeamAct::Start => self.run_verb(|folder, name| WeaveVerb::Run { folder, name }),
             TeamAct::Row { act, id } => self.row_act(act, id),
             TeamAct::Work(item) => {
                 let Some((project, weave)) = self.team_open() else { return };
@@ -167,15 +154,7 @@ impl WeftDesktopApp {
                 let Some((project, _)) = self.team_open() else { return };
                 self.ask_eval(project, weft_core::eval_page::unit_of(&item));
             }
-            TeamAct::Coach => {
-                let Some((project, weave)) = self.team_open() else { return };
-                self.leave_team_edit();
-                if self.team_model(&project, &weave).is_some_and(|t| t.running) {
-                    self.weave_act(&project, "weave.coach", &weave, None);
-                }
-                self.places.push(ActiveSheet::Coach { project, weave });
-                self.coach_in_front();
-            }
+            TeamAct::Coach => self.show_coach(),
             TeamAct::Wrong(kind) => {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.places.push(ActiveSheet::CoachWrong { project, weave, kind });
@@ -203,36 +182,12 @@ impl WeftDesktopApp {
             TeamAct::Undo(commit) => self.coach_act("weave.undo", &commit),
             TeamAct::OpenPane { project, pane } => self.pane_of_team(project, pane),
             TeamAct::CloseRow => self.team.open = None,
-            TeamAct::SendRow => {
-                let Some((root, _)) = self.team_open() else { return };
-                let Some(id) = self.team.open.clone() else { return };
-                let words = self.team.row.text().trim().to_string();
-                if words.is_empty() {
-                    return;
-                }
-                // The step goes with the person's words: one Send.
-                self.weave_act(&root, "weave.edit", &id, Some(&words));
-                self.weave_act(&root, "weave.send", &id, None);
-                self.team.open = None;
-                self.typing.focus = self.rest();
-            }
+            TeamAct::SendRow => self.send_row(),
             TeamAct::Pick(harness) if self.not_ready(&harness).is_none() => {
                 self.team.harness = Some(harness)
             }
             TeamAct::Pick(_) => {}
-            TeamAct::Make => {
-                let Some(ActiveSheet::MakeTeam { project, change }) = self.places.page().cloned()
-                else {
-                    return;
-                };
-                let Some(harness) = self.picked_harness(&project) else { return };
-                let verb = WeaveVerb::Make {
-                    folder: Self::folder(&project),
-                    harness,
-                    name: change.clone(),
-                };
-                self.weave_verb(&project, change.as_deref().unwrap_or_default(), verb);
-            }
+            TeamAct::Make => self.make_team(),
             TeamAct::Test { project, pane } => {
                 let name = self.made_by(&project, pane);
                 let verb = WeaveVerb::Test { folder: Self::folder(&project), name: name.clone() };
@@ -248,31 +203,89 @@ impl WeftDesktopApp {
                 self.leave_team_edit();
                 self.places.push(ActiveSheet::TeamSettings { project, weave });
             }
-            TeamAct::Switch(setting) => {
-                let Some((root, name)) = self.team_open() else { return };
-                let Some(team) = self.team_model(&root, &name) else { return };
-                let (auto_eval, auto_coach) = match setting {
-                    TeamSetting::AutoEval => (Some(!team.auto_eval), None),
-                    TeamSetting::AutoCoach => (None, Some(!team.auto_coach)),
-                };
-                let folder = Self::folder(&root);
-                let verb =
-                    WeaveVerb::Settings { folder, name: name.clone(), auto_eval, auto_coach };
-                self.weave_verb(&root, &name, verb);
-            }
-            TeamAct::Delete => {
-                let Some((root, name)) = self.team_open() else { return };
-                let Some(team) = self.team_model(&root, &name) else { return };
-                let act = if team.draft { "delete_draft" } else { "delete_team" };
-                let folder = format!(".fab7/weaves/{name}");
-                let about = [("team", team.title.as_str()), ("folder", folder.as_str())];
-                if self.asks_first(act, &about, TeamAct::Delete) {
-                    return;
-                }
-                let verb = WeaveVerb::Delete { folder: Self::folder(&root), name: name.clone() };
-                self.weave_verb(&root, &name, verb);
-            }
+            TeamAct::Switch(setting) => self.switch(setting),
+            TeamAct::Delete => self.delete_team(),
         }
+    }
+
+    /// A team's page opens, with no file beside it.
+    fn show_team(&mut self, project: PathBuf, weave: String) {
+        self.leave_team_edit();
+        let sheet = |v: &crate::files::Viewer| v.project == project && v.pane == SHEET;
+        self.files.viewers.retain(|v| !sheet(v));
+        (self.team.notice, self.team.earlier) = (None, false);
+        self.places.open(ActiveSheet::Team { project, weave });
+    }
+
+    /// The team open told to run or to stop, by the verb made of its folder
+    /// and its name.
+    fn run_verb(&mut self, verb: fn(String, String) -> WeaveVerb) {
+        let Some((root, name)) = self.team_open() else { return };
+        self.weave_verb(&root, &name, verb(Self::folder(&root), name.clone()));
+    }
+
+    /// The coach's page of the team open; a team that runs asks it for a round.
+    fn show_coach(&mut self) {
+        let Some((project, weave)) = self.team_open() else { return };
+        self.leave_team_edit();
+        if self.team_model(&project, &weave).is_some_and(|t| t.running) {
+            self.weave_act(&project, "weave.coach", &weave, None);
+        }
+        self.places.push(ActiveSheet::Coach { project, weave });
+        self.coach_in_front();
+    }
+
+    /// The staged step whose words are open, sent with the person's.
+    fn send_row(&mut self) {
+        let Some((root, _)) = self.team_open() else { return };
+        let Some(id) = self.team.open.clone() else { return };
+        let words = self.team.row.text().trim().to_string();
+        if words.is_empty() {
+            return;
+        }
+        // The step goes with the person's words: one Send.
+        self.weave_act(&root, "weave.edit", &id, Some(&words));
+        self.weave_act(&root, "weave.send", &id, None);
+        self.team.open = None;
+        self.typing.focus = self.rest();
+    }
+
+    /// The team page's agent started, to make a team or to change one.
+    fn make_team(&mut self) {
+        let Some(ActiveSheet::MakeTeam { project, change }) = self.places.page().cloned() else {
+            return;
+        };
+        let Some(harness) = self.picked_harness(&project) else { return };
+        let verb =
+            WeaveVerb::Make { folder: Self::folder(&project), harness, name: change.clone() };
+        self.weave_verb(&project, change.as_deref().unwrap_or_default(), verb);
+    }
+
+    /// One of the open team's settings, turned.
+    fn switch(&mut self, setting: TeamSetting) {
+        let Some((root, name)) = self.team_open() else { return };
+        let Some(team) = self.team_model(&root, &name) else { return };
+        let (auto_eval, auto_coach) = match setting {
+            TeamSetting::AutoEval => (Some(!team.auto_eval), None),
+            TeamSetting::AutoCoach => (None, Some(!team.auto_coach)),
+        };
+        let folder = Self::folder(&root);
+        let verb = WeaveVerb::Settings { folder, name: name.clone(), auto_eval, auto_coach };
+        self.weave_verb(&root, &name, verb);
+    }
+
+    /// The team open deleted, once the person says yes.
+    fn delete_team(&mut self) {
+        let Some((root, name)) = self.team_open() else { return };
+        let Some(team) = self.team_model(&root, &name) else { return };
+        let act = if team.draft { "delete_draft" } else { "delete_team" };
+        let folder = format!(".fab7/weaves/{name}");
+        let about = [("team", team.title.as_str()), ("folder", folder.as_str())];
+        if self.asks_first(act, &about, TeamAct::Delete) {
+            return;
+        }
+        let verb = WeaveVerb::Delete { folder: Self::folder(&root), name: name.clone() };
+        self.weave_verb(&root, &name, verb);
     }
 
     /// The harness the picker has picked: the person's pick while the

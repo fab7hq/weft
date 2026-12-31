@@ -29,7 +29,7 @@ pub(super) struct Roster {
 }
 
 impl Roster {
-    pub fn new(turns: crate::turns::Turns) -> Self {
+    pub(super) fn new(turns: crate::turns::Turns) -> Self {
         Roster {
             agents: Vec::new(),
             next_pane: 0,
@@ -1086,7 +1086,6 @@ mod index_tests {
             holds(&self.rows)
         }
 
-        /// A receipt, written as if by weftd, but behind this one's back.
         /// A session in which something was said, and its latest event.
         fn receipt(&self, session: &str, state: &str, at: i64, pid: Option<(u32, String)>) {
             if state == "ended" {

@@ -124,6 +124,58 @@ pub fn started_as() -> std::io::Result<std::path::PathBuf> {
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "this program's path"))
 }
 
+/// What `command` printed, fed `input`, once it ends; an error when it does not
+/// within the time given, and then it ends with all it started. Its output is
+/// read as it comes, so a full pipe never holds it up.
+pub fn finished(command: &mut Command, input: &[u8], within: Duration) -> std::io::Result<Output> {
+    use std::io::{Read, Write as _};
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Stdio;
+    fn drain(mut from: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = from.read_to_end(&mut said);
+            let _ = tx.send(said);
+        });
+        rx
+    }
+    command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() });
+    // Its own group, so stopping it stops whatever it started too.
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = command.spawn()?;
+    let _waited = crate::process::waits_for(child.id());
+    let stdout = drain(child.stdout.take().expect("piped"));
+    let stderr = drain(child.stderr.take().expect("piped"));
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.to_vec();
+        std::thread::spawn(move || stdin.write_all(&input));
+    }
+    let until = Instant::now() + within;
+    let late = |child: &mut std::process::Child| {
+        crate::process::end_group(child.id());
+        let _ = child.wait();
+        let program = command.get_program().to_string_lossy();
+        let why = format!("{program} did not finish within {} s", within.as_secs());
+        std::io::Error::new(std::io::ErrorKind::TimedOut, why)
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= until {
+            return Err(late(&mut child));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // What it left running may hold its output open.
+    let left = || until.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+    match (stdout.recv_timeout(left()), stderr.recv_timeout(left())) {
+        (Ok(stdout), Ok(stderr)) => Ok(Output { status, stdout, stderr }),
+        _ => Err(late(&mut child)),
+    }
+}
+
 impl Outside for Machine {
     fn run_as(
         &self,
@@ -133,44 +185,12 @@ impl Outside for Machine {
         cwd: Option<&Path>,
         within: Duration,
     ) -> std::io::Result<Output> {
-        use std::os::unix::process::CommandExt as _;
-        use std::process::Stdio;
         let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // Its own group, so stopping it stops whatever it started too.
-        command.process_group(0).envs(account);
+        command.args(args).envs(account);
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
-        let mut child = command.spawn()?;
-        let _waited = crate::process::waits_for(child.id());
-        // Read as it writes, so a full pipe never holds it up.
-        fn drain(
-            mut from: impl std::io::Read + Send + 'static,
-        ) -> std::thread::JoinHandle<Vec<u8>> {
-            std::thread::spawn(move || {
-                let mut said = Vec::new();
-                let _ = from.read_to_end(&mut said);
-                said
-            })
-        }
-        let stdout = drain(child.stdout.take().expect("piped"));
-        let stderr = drain(child.stderr.take().expect("piped"));
-        let until = Instant::now() + within;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= until {
-                crate::process::end_group(child.id());
-                let _ = child.wait();
-                let why = format!("{program} did not finish within {} s", within.as_secs());
-                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, why));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let said = |h: std::thread::JoinHandle<Vec<u8>>| h.join().unwrap_or_default();
-        Ok(Output { status, stdout: said(stdout), stderr: said(stderr) })
+        finished(&mut command, b"", within)
     }
 
     fn run_input(&self, program: &str, args: &[&str], input: &[u8]) -> std::io::Result<Output> {
@@ -482,12 +502,6 @@ impl Fixed {
         self
     }
 
-    /// The latest Weft release in this world.
-    pub fn with_weft(mut self, latest: Option<&str>) -> Self {
-        self.weft = latest.map(str::to_string);
-        self
-    }
-
     /// A file at `path`, under whatever home asks for it, holding `text`.
     /// The last one given that a pattern matches is its newest.
     pub fn file(mut self, path: &str, text: &str) -> Self {
@@ -681,6 +695,22 @@ impl Outside for Fixed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_has_its_time_and_no_more_however_much_it_prints() {
+        let sh = |script: &str, within| {
+            finished(Command::new("/bin/sh").args(["-c", script]), b"in", within)
+        };
+        let much = sh("cat; yes | head -c 300000", Duration::from_secs(20)).unwrap();
+        assert_eq!((much.stdout.len(), much.status.success()), (300_002, true));
+        // One that hangs, and one that leaves another holding its output.
+        for script in ["sleep 60", "sleep 60 & exit 0"] {
+            let from = Instant::now();
+            let late = sh(script, Duration::from_millis(300)).unwrap_err();
+            assert_eq!(late.kind(), std::io::ErrorKind::TimedOut, "{script}");
+            assert!(from.elapsed() < Duration::from_secs(20), "{script}");
+        }
+    }
 
     #[test]
     fn a_fixed_world_has_only_the_programs_it_names() {

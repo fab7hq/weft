@@ -514,3 +514,22 @@ fn a_notification_put_away_on_a_device_is_away_everywhere() {
     phone.send(json!({"type": "act", "act": "put_away", "notices": "all", "req": 5}));
     assert_eq!(phone.answer(5)["code"], "bad_request");
 }
+
+/// Two open projects whose folders have one name have two here: what is done
+/// in the second goes to the second.
+#[test]
+fn projects_of_one_name_are_told_apart() {
+    let mut h = Harness::with("one-name", with_agent);
+    let _one = h.session("client-a/web");
+    let _two = h.session("client-b/web");
+    let (mut d, welcome) = h.allowed("d_1");
+    let named = |tree: &Value| -> Vec<String> {
+        let all = tree.as_array().into_iter().flatten();
+        all.map(|p| p["project"].as_str().unwrap().to_string()).collect()
+    };
+    let mut names = named(&welcome["tree"]);
+    while names.len() < 2 {
+        names = named(&d.next_of("tree")["tree"]);
+    }
+    assert_eq!(names, ["web", "web (client-b)"]);
+}

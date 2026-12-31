@@ -118,7 +118,7 @@ fn an_agent_reads_its_sessions_transcript_and_nothing_else() {
     std::fs::write(agents.join("session-0"), "g1").unwrap();
     let harnesses =
         weft::harness_table::Harnesses::read(vec![("grok".into(), harness.to_string())]).0;
-    let (listening, at) = (socket.clone(), config.clone());
+    let (listening, at) = (socket.clone(), config);
     std::thread::spawn(move || {
         let _ = server::Session::serve_with(&listening, &at, Some(harnesses));
     });

@@ -12,7 +12,7 @@ use crate::harness::Harness;
 use crate::pane::Pane;
 
 /// What a terminal prints, each chunk with its number.
-pub type Printed = Receiver<(u64, Vec<u8>)>;
+pub(super) type Printed = Receiver<(u64, Vec<u8>)>;
 
 pub struct Terminal {
     pub pane: Pane,

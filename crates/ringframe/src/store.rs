@@ -218,20 +218,48 @@ pub fn append_all(ws: &Workspace, events: &[Value]) -> Result<(), LedgerError> {
 }
 
 fn append_lines(ledger: &Path, line: &[u8]) -> Result<(), LedgerError> {
-    if let Ok(meta) = std::fs::metadata(ledger)
-        && meta.len() > 0
-    {
-        let mut f = std::fs::File::open(ledger)?;
-        f.seek(SeekFrom::End(-1))?;
-        let mut last = [0u8; 1];
-        f.read_exact(&mut last)?;
-        if last[0] != b'\n' {
-            return Err(LedgerError::new("ledger.torn_tail", "last line has no newline"));
-        }
-    }
+    mend_tail(ledger)?;
     let mut out = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(ledger)?;
-    out.write_all(line)?;
-    out.sync_all()?;
+    let before = out.metadata()?.len();
+    if let Err(e) = out.write_all(line).and_then(|()| out.sync_all()) {
+        // A full disk took a part of it: none of it is a record.
+        let _ = out.set_len(before);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// A last line without its end was cut while it was written. One that is whole
+/// gets its end. A part of one never was a record: it goes to
+/// `ledger.unfinished`, so the next record is not joined to it.
+fn mend_tail(ledger: &Path) -> Result<(), LedgerError> {
+    let Ok(mut f) = std::fs::OpenOptions::new().read(true).append(true).open(ledger) else {
+        return Ok(());
+    };
+    if f.metadata()?.len() == 0 {
+        return Ok(());
+    }
+    f.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    f.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(());
+    }
+    let all = std::fs::read(ledger)?;
+    let whole = all.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+    let tail = &all[whole..];
+    if serde_json::from_slice::<Value>(tail).is_ok() {
+        f.write_all(b"\n")?;
+        return Ok(());
+    }
+    let mut aside = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(ledger.with_file_name("ledger.unfinished"))?;
+    aside.write_all(&[tail, b"\n"].concat())?;
+    aside.sync_all()?;
+    f.set_len(whole as u64)?;
     Ok(())
 }
 
@@ -240,14 +268,14 @@ pub fn events(ws: &Workspace) -> Result<Vec<Value>, LedgerError> {
     if !ledger.exists() {
         return Ok(Vec::new());
     }
-    let raw = std::fs::read_to_string(&ledger)?;
+    let raw = String::from_utf8_lossy(&std::fs::read(&ledger)?).into_owned();
     let mut out = Vec::new();
-    for line in raw.lines() {
-        if !line.trim().is_empty() {
-            out.push(
-                serde_json::from_str(line)
-                    .map_err(|e| LedgerError::new("ledger.invalid_json", e.to_string()))?,
-            );
+    for line in raw.split_inclusive('\n').filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str(line) {
+            Ok(event) => out.push(event),
+            // Cut while it was written: no record yet, or never one.
+            Err(_) if !line.ends_with('\n') => {}
+            Err(e) => return Err(LedgerError::new("ledger.invalid_json", e.to_string())),
         }
     }
     Ok(out)
@@ -273,26 +301,23 @@ fn refs(value: &Value, out: &mut Vec<Value>) {
     }
 }
 
-fn finding(code: &str) -> serde_json::Map<String, Value> {
+/// A finding of `verify`: its code, and where it is.
+fn finding<const N: usize>(code: &str, at: [(&str, Value); N]) -> Value {
     let mut m = serde_json::Map::new();
-    m.insert("code".into(), Value::String(code.into()));
-    m
+    m.insert("code".into(), code.into());
+    m.extend(at.map(|(k, v)| (k.to_string(), v)));
+    Value::Object(m)
 }
 
 /// Stream the ledger; report findings without repairing anything.
 pub fn verify(ws: &Workspace) -> Result<Vec<Value>, LedgerError> {
     let mut findings: Vec<Value> = Vec::new();
+    let mut named = Named::default();
     let ledger = ws.rf_dir().join("ledger.jsonl");
-    let mut referenced: BTreeSet<String> = BTreeSet::new();
-    let mut ids: BTreeSet<String> = BTreeSet::new();
-    let mut links: Vec<(usize, String)> = Vec::new();
-    let mut deliveries: BTreeMap<String, usize> = BTreeMap::new();
-    let mut confirmed: BTreeSet<String> = BTreeSet::new();
-
     if ledger.exists() {
         let raw = std::fs::read(&ledger)?;
         if !raw.is_empty() && !raw.ends_with(b"\n") {
-            findings.push(Value::Object(finding("ledger.torn_tail")));
+            findings.push(finding("ledger.torn_tail", []));
         }
         for (n, line) in raw.split(|b| *b == b'\n').enumerate() {
             let n = n + 1;
@@ -300,100 +325,118 @@ pub fn verify(ws: &Workspace) -> Result<Vec<Value>, LedgerError> {
                 continue;
             }
             let Ok(ev) = serde_json::from_slice::<Value>(line) else {
-                let mut f = finding("ledger.invalid_json");
-                f.insert("line".into(), n.into());
-                findings.push(Value::Object(f));
+                findings.push(finding("ledger.invalid_json", [("line", n.into())]));
                 continue;
             };
             if ev.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
-                let mut f = finding("ledger.schema");
-                f.insert("line".into(), n.into());
-                f.insert("path".into(), "schema".into());
-                findings.push(Value::Object(f));
+                let at = [("line", n.into()), ("path", "schema".into())];
+                findings.push(finding("ledger.schema", at));
             }
-            let id = ev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            ids.insert(id.clone());
-            if let Some(list) = ev.get("links").and_then(Value::as_array) {
-                for link in list {
-                    links.push((
-                        n,
-                        link.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
-                    ));
-                }
-            }
-            match ev.get("type").and_then(Value::as_str) {
-                Some("ask.confirmed") => {
-                    confirmed.insert(id.clone());
-                }
-                Some("ask.delivery") => {
-                    *deliveries.entry(id.clone()).or_default() += 1;
-                }
-                _ => {}
-            }
-            let mut found = Vec::new();
-            refs(ev.get("data").unwrap_or(&Value::Null), &mut found);
-            for r in found {
-                let rel = r["path"].as_str().unwrap_or_default().to_string();
-                referenced.insert(rel.clone());
-                let p = ws.rf_dir().join(&rel);
-                let ok = match std::fs::metadata(&p) {
-                    Err(_) => {
-                        let mut f = finding("artifact.missing");
-                        f.insert("line".into(), n.into());
-                        f.insert("path".into(), rel.clone().into());
-                        findings.push(Value::Object(f));
-                        continue;
-                    }
-                    Ok(meta) => {
-                        meta.len() == r["bytes"].as_u64().unwrap_or(u64::MAX)
-                            && digest::sha256_file(&p)? == r["sha256"].as_str().unwrap_or_default()
-                    }
-                };
-                if !ok {
-                    let mut f = finding("artifact.digest_mismatch");
-                    f.insert("line".into(), n.into());
-                    f.insert("path".into(), rel.into());
-                    findings.push(Value::Object(f));
-                }
-            }
+            named.add(n, &ev);
+            findings.extend(artifact_findings(ws, n, &ev, &mut named.artifacts)?);
         }
     }
-    for (n, target) in links {
-        if !ids.contains(&target) {
-            let mut f = finding("links.dangling");
-            f.insert("line".into(), n.into());
-            f.insert("id".into(), target.into());
-            findings.push(Value::Object(f));
+    findings.extend(named.findings());
+    findings.extend(unreferenced(ws, &named.artifacts));
+    Ok(findings)
+}
+
+/// What the ledger's events name, to be held against each other at its end.
+#[derive(Default)]
+struct Named {
+    /// The path of every artifact referred to.
+    artifacts: BTreeSet<String>,
+    ids: BTreeSet<String>,
+    /// Each link's line, and the id it names.
+    links: Vec<(usize, String)>,
+    /// How many times each Ask was delivered.
+    deliveries: BTreeMap<String, usize>,
+    confirmed: BTreeSet<String>,
+}
+
+impl Named {
+    /// Keeps the ids the event on line `n` names.
+    fn add(&mut self, n: usize, ev: &Value) {
+        let id_of = |v: &Value| v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let id = id_of(ev);
+        self.ids.insert(id.clone());
+        for link in ev.get("links").and_then(Value::as_array).into_iter().flatten() {
+            self.links.push((n, id_of(link)));
+        }
+        match ev.get("type").and_then(Value::as_str) {
+            Some("ask.confirmed") => {
+                self.confirmed.insert(id);
+            }
+            Some("ask.delivery") => *self.deliveries.entry(id).or_default() += 1,
+            _ => {}
         }
     }
-    for (ask_id, count) in deliveries {
-        if count > 1 {
-            let mut f = finding("delivery.duplicate");
-            f.insert("id".into(), ask_id.clone().into());
-            findings.push(Value::Object(f));
+
+    /// Links that lead nowhere, and deliveries made twice or never confirmed.
+    fn findings(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (n, target) in self.links.iter().filter(|(_, target)| !self.ids.contains(target)) {
+            let at = [("line", (*n).into()), ("id", target.as_str().into())];
+            out.push(finding("links.dangling", at));
         }
-        if !confirmed.contains(&ask_id) {
-            let mut f = finding("delivery.without_confirmation");
-            f.insert("id".into(), ask_id.into());
-            findings.push(Value::Object(f));
+        for (ask_id, count) in &self.deliveries {
+            let at = || [("id", ask_id.as_str().into())];
+            if *count > 1 {
+                out.push(finding("delivery.duplicate", at()));
+            }
+            if !self.confirmed.contains(ask_id) {
+                out.push(finding("delivery.without_confirmation", at()));
+            }
+        }
+        out
+    }
+}
+
+/// The artifacts the event on line `n` refers to that are missing, or are not
+/// what was published. Each is added to `referenced`.
+fn artifact_findings(
+    ws: &Workspace,
+    n: usize,
+    ev: &Value,
+    referenced: &mut BTreeSet<String>,
+) -> Result<Vec<Value>, LedgerError> {
+    let mut out = Vec::new();
+    let mut found = Vec::new();
+    refs(ev.get("data").unwrap_or(&Value::Null), &mut found);
+    for r in found {
+        let rel = r["path"].as_str().unwrap_or_default();
+        referenced.insert(rel.to_string());
+        let p = ws.rf_dir().join(rel);
+        let at = [("line", n.into()), ("path", rel.into())];
+        let Ok(meta) = std::fs::metadata(&p) else {
+            out.push(finding("artifact.missing", at));
+            continue;
+        };
+        let ok = meta.len() == r["bytes"].as_u64().unwrap_or(u64::MAX)
+            && digest::sha256_file(&p)? == r["sha256"].as_str().unwrap_or_default();
+        if !ok {
+            out.push(finding("artifact.digest_mismatch", at));
         }
     }
+    Ok(out)
+}
+
+/// The published files no event refers to.
+fn unreferenced(ws: &Workspace, referenced: &BTreeSet<String>) -> Vec<Value> {
+    let mut out = Vec::new();
     for sub in ["asks", "evals", "seals"] {
-        let base = ws.rf_dir().join(sub);
-        for path in walk(&base) {
+        for path in walk(&ws.rf_dir().join(sub)) {
             let rel = path
                 .strip_prefix(ws.rf_dir())
                 .expect("under the workspace")
                 .to_string_lossy()
                 .to_string();
             if !referenced.contains(&rel) {
-                let mut f = finding("artifact.unreferenced");
-                f.insert("path".into(), rel.into());
-                findings.push(Value::Object(f));
+                out.push(finding("artifact.unreferenced", [("path", rel.into())]));
             }
         }
     }
-    Ok(findings)
+    out
 }
 
 /// Every file under a directory, sorted, so findings come out in one order.
@@ -478,18 +521,27 @@ mod tests {
         let other = crate::testing::repo();
         let ws = ws_for(other.path());
         std::fs::write(ws.rf_dir().join("ledger.jsonl"), b"{\"partial\": ").unwrap();
-        let e = append_all(&ws, &[ev("evt_1"), ev("evt_2")]).unwrap_err();
-        assert_eq!(e.code, "ledger.torn_tail");
-        assert_eq!(std::fs::read(ws.rf_dir().join("ledger.jsonl")).unwrap(), b"{\"partial\": ");
+        append_all(&ws, &[ev("evt_1"), ev("evt_2")]).unwrap();
+        assert_eq!(events(&ws).unwrap(), vec![ev("evt_1"), ev("evt_2")]);
     }
 
     #[test]
-    fn torn_tail_refuses_append() {
+    fn a_last_line_cut_short_stops_nothing_and_is_kept_aside() {
         let repo = repo();
         let ws = ws_for(repo.path());
-        std::fs::write(ws.rf_dir().join("ledger.jsonl"), b"{\"partial\": ").unwrap();
-        let e = append(&ws, &json!({"schema": "ringframe.ledger/1"})).unwrap_err();
-        assert_eq!(e.code, "ledger.torn_tail");
+        let ledger = ws.rf_dir().join("ledger.jsonl");
+        let (one, two) = (json!({"event_id": "evt_1"}), json!({"event_id": "evt_2"}));
+        std::fs::write(&ledger, format!("{one}\n{{\"partial\": \"\u{e9}")).unwrap();
+        assert_eq!(events(&ws).unwrap(), vec![one.clone()], "read as it is");
+        append(&ws, &two).unwrap();
+        assert_eq!(events(&ws).unwrap(), vec![one.clone(), two.clone()]);
+        let aside = std::fs::read_to_string(ws.rf_dir().join("ledger.unfinished")).unwrap();
+        assert_eq!(aside, "{\"partial\": \"\u{e9}\n");
+
+        // A whole one that lacks only its end is a record.
+        std::fs::write(&ledger, one.to_string()).unwrap();
+        append(&ws, &two).unwrap();
+        assert_eq!(events(&ws).unwrap(), vec![one, two]);
     }
 
     #[test]

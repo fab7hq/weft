@@ -89,15 +89,6 @@ pub fn resolve(stages: Option<&Value>, eval: Option<&str>, fallback: &str) -> St
     Stage { harness, roles, hosts, judges: judges.map_or(JUDGES, |n| n as usize) }
 }
 
-/// Who reads an Eval unless the person picks another, as `resolve` says,
-/// and whether a setting said so (`[eval.debate] harness` or `routing.eval`)
-/// rather than the work, whose latest Ask's harness is `work`.
-pub fn reader(stages: Option<&Value>, eval: Option<&str>, work: &str) -> (String, bool) {
-    let debate = stages.and_then(|e| e.get("debate")).and_then(|r| r.get("harness"));
-    let set = debate.and_then(Value::as_str).is_some() || eval.is_some();
-    (resolve(stages, eval, work).harness, set)
-}
-
 /// The settings that go once `key` was changed, `was` being the machine's
 /// before and `now` after: a reader keeps no model that its app does not
 /// offer, and no effort that its model does not have. With the work's own app
@@ -282,15 +273,6 @@ mod tests {
         assert_eq!(agents(&d), Some(json!({"question": {"effort": "high"}})), "no harness in it");
         assert_eq!(resolve(None, None, "codex").harnesses(), ["codex"]);
     }
-    #[test]
-    fn the_reader_says_whether_a_setting_or_the_work_picked_it() {
-        assert_eq!(reader(None, None, "codex"), ("codex".into(), false));
-        assert_eq!(reader(None, Some("grok"), "codex"), ("grok".into(), true));
-        let stages = json!({"debate": {"harness": "claude-code"}});
-        assert_eq!(reader(Some(&stages), Some("grok"), "codex"), ("claude-code".into(), true));
-        let roles_only = json!({"debate": {"read": {"effort": "high"}}});
-        assert_eq!(reader(Some(&roles_only), None, "codex"), ("codex".into(), false));
-    }
 
     #[test]
     fn a_reader_s_model_and_effort_follow_the_app_that_reads() {
@@ -353,7 +335,7 @@ mod tests {
         assert!(other.roles.is_empty() && other.hosts.is_empty(), "{other:?}");
         assert_eq!(other.judges, stage.judges);
         assert_eq!(on(stage.clone(), None, Some("")), stage, "no model picked");
-        let both = on(stage.clone(), Some("m"), None);
+        let both = on(stage, Some("m"), None);
         assert_eq!((both.harness.as_str(), both.hosts.len()), ("claude-code", 0));
         assert_eq!(role(&both, "question"), Some((Some("m".into()), None)));
     }

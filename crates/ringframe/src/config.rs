@@ -56,14 +56,6 @@ pub fn load_toml_text(text: &str, where_: &str) -> Result<Value, ConfigError> {
     to_json(toml::Value::Table(doc)).map_err(|e| ConfigError(format!("{where_}: {e}")))
 }
 
-/// Read `path`, refusing when the YAML file it replaced is still beside it.
-pub fn load_toml(path: &Path) -> Result<Value, ConfigError> {
-    refuse_yaml(path)?;
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
-    load_toml_text(&text, &path.display().to_string())
-}
-
 /// Configuration is TOML; a `.yaml` where a `.toml` is read is named, never
 /// read or converted.
 pub fn refuse_yaml(toml_path: &Path) -> Result<(), ConfigError> {
@@ -219,6 +211,11 @@ mod tests {
         assert_eq!(load_toml_text("# only a comment\n", "t.toml").unwrap(), json!({}));
     }
 
+    fn load_toml(path: &Path) -> Result<Value, ConfigError> {
+        refuse_yaml(path)?;
+        load_toml_text(&std::fs::read_to_string(path).unwrap(), &path.display().to_string())
+    }
+
     #[test]
     fn a_yaml_file_where_toml_is_read_is_refused_naming_both() {
         let dir = crate::testing::tmp_dir();
@@ -228,7 +225,7 @@ mod tests {
         std::fs::write(dir.path().join("codex.yaml"), "schema: x/1\n").unwrap();
         std::fs::write(dir.path().join("other.yaml"), "schema: x/1\n").unwrap();
         assert_eq!(stems(dir.path()), ["codex", "other"]);
-        for path in [toml_path.clone(), dir.path().join("other.toml")] {
+        for path in [toml_path, dir.path().join("other.toml")] {
             let e = load_toml(&path).unwrap_err();
             let yaml = path.with_extension("yaml");
             assert!(e.0.starts_with("config.yaml_found: "), "{e}");
@@ -306,7 +303,7 @@ mod tests {
                     ),
                     (
                         "config/harnesses/antigravity.toml",
-                        "55154b014d7ee56e1006621c96099f365b3a1341750af17b789143907bcd1e54",
+                        "b29d929d906034c8c63ece31885238c4009909ebbfc36ba774b10825c59910ab",
                     ),
                     (
                         "config/harnesses/claude-code.toml",

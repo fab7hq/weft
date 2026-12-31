@@ -345,15 +345,6 @@ fn choices(rows: Vec<PickRow>) -> impl Iterator<Item = Element> {
     })
 }
 
-/// The colour of a mark: ✓ teal, ✗ red, anything else amber.
-pub fn mark_colour(mark: &str) -> &'static str {
-    match mark {
-        "✓" => palette::TEAL,
-        "✗" => palette::RED,
-        _ => palette::AMBER,
-    }
-}
-
 /// A verdict's colour.
 pub fn report_colour(report: &weft_core::ledger::Report) -> &'static str {
     let found = report.faults + report.cannot_settle + report.against_decisions;

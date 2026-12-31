@@ -188,7 +188,7 @@ impl Units {
     fn write(&self, unit: &Unit) {
         let file = self.dir.join(&unit.id).join("unit.json");
         let text = serde_json::to_string(unit).unwrap_or_default();
-        if let Err(e) = crate::state::write_atomic(&file, &text) {
+        if let Err(e) = crate::kept::write(&file, &text) {
             eprintln!("weft: what a session changed is not kept: {e}");
         }
     }

@@ -175,6 +175,7 @@ pub fn info(pid: u32) -> Option<Info> {
 /// start time, seconds and microseconds.
 #[cfg(target_os = "macos")]
 fn stat(pid: u32) -> Option<(String, Life)> {
+    // SAFETY: a plain C record, for which all zeroes is a value.
     let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `bsd` is a zeroed `proc_bsdinfo` of exactly `size` bytes.

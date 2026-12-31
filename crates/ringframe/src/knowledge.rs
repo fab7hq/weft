@@ -300,13 +300,8 @@ fn states(
     out
 }
 
-/// The files of `pins` that have changed at `at`: `src/session.rs`, or
-/// `api/src/session.rs` in another repository.
-pub fn stale_files(ws: &Workspace, pins: &[Value], at: &BTreeMap<String, String>) -> Vec<String> {
-    stale_files_each(ws, &[pins.to_vec()], at).pop().unwrap_or_default()
-}
-
-/// [`stale_files`] for several decisions' pins at once: each repository's
+/// The files of each decision's pins that have changed at `at`:
+/// `src/session.rs`, or `api/src/session.rs` in another repository. Each repository's
 /// pinned files are read in one go, and its HEAD resolved once.
 pub fn stale_files_each(
     ws: &Workspace,
@@ -747,7 +742,7 @@ fn refresh_with(ws: &Workspace, names: &[String], whole: bool) -> Result<Value, 
                 },
                 _ => full(&root, &repo, &head, names),
             };
-            refreshed.insert(repo.clone(), json!(head));
+            refreshed.insert(repo, json!(head));
             rules.extend(mine);
         }
         let mut pinned = serde_json::Map::new();
@@ -1015,6 +1010,9 @@ mod tests {
         );
         assert!(changed_files(&changes)[&name].contains("src/x.js"));
         let none = BTreeMap::new();
+        let stale_files = |ws: &Workspace, pins: &[Value], at: &BTreeMap<String, String>| {
+            stale_files_each(ws, &[pins.to_vec()], at).pop().unwrap()
+        };
         assert!(stale_files(&ws, &pins, &none).is_empty());
         let l = lib.to_string_lossy().to_string();
         run(&["git", "-C", &l, "checkout", "-qb", "other"]);

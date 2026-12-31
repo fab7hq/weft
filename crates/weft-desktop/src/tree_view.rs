@@ -71,135 +71,160 @@ pub(crate) fn side(layer: &str) -> Element {
         .border_right(palette::LINE)
 }
 
+/// The list of projects: each with its agents, teams and History, or, while
+/// something is searched, what it finds in each.
 pub fn render_tree(props: &TreeProps) -> Element {
-    let mut tree_el = side("tree").child(search_box(
+    let tree_el = side("tree").child(search_box(
         props.search_query,
         props.searching,
         words::word("tree.search_placeholder"),
     ));
-
     let q = props.search_query.trim();
     if !q.is_empty() {
-        let mut any_match = false;
-        for Listed { root, project: proj, .. } in props.projects {
-            let client = props.clients.iter().find(|c| c.root == *root);
-            let views = client.map(|c| &c.weaves[..]).unwrap_or_default();
-            let (turbo, zone) = client.map_or((props.turbo, 0), |c| (c.turbo, c.zone));
-            let found = |a: &&Agent| tree::agent_matches(a, q) && !in_team(views, a);
-            let agents: Vec<&Agent> = proj.agents.rows.iter().filter(found).collect();
-            let low = q.to_lowercase();
-            let teams: Vec<_> = teams_of(views, zone)
-                .into_iter()
-                .filter(|(_, t)| t.title.to_lowercase().contains(&low))
-                .collect();
-            let total = agents.len() + teams.len();
-            if total == 0 {
-                continue;
-            }
-            any_match = true;
-            tree_el = tree_el.child(render_search_project_row(proj, total));
-            if !agents.is_empty() {
-                tree_el = tree_el.child(section("section AGENTS", words::word("tree.agents")));
-            }
-            for a in agents {
-                tree_el = tree_el.child(agent_row(props, root, client, a, turbo, zone));
-            }
-            if !teams.is_empty() {
-                tree_el = tree_el.child(section("section TEAMS", words::word("team.teams")));
-            }
-            for (view, team) in &teams {
-                tree_el = tree_el.child(team_row(props, root, view, team));
-            }
-        }
-        if !any_match {
-            tree_el = tree_el.child(
-                div()
-                    .layer("search empty")
-                    .self_stretch()
-                    .pad(16, 16)
-                    .font_size(13)
-                    .color(palette::MUTED)
-                    .text(words::fill("tree.search_none", &[("q", q)])),
-            );
-        }
-        return tree_el;
+        return tree_el.children(search_rows(props, q));
+    }
+    tree_el.children(props.projects.iter().flat_map(|listed| project_rows(props, listed)))
+}
+
+/// A project's own agents and teams, and what its daemon says of it.
+struct Within<'a> {
+    client: Option<&'a crate::daemon::ProjectClient>,
+    /// Its agents that are no team's.
+    agents: Vec<&'a Agent>,
+    teams: Vec<(&'a crate::team::TeamView, crate::team::Team)>,
+    turbo: bool,
+    zone: i64,
+}
+
+impl<'a> Within<'a> {
+    fn of(props: &TreeProps<'a>, listed: &'a Listed) -> Self {
+        let client = props.clients.iter().find(|c| c.root == listed.root);
+        let views = client.map(|c| &c.weaves[..]).unwrap_or_default();
+        let (turbo, zone) = client.map_or((props.turbo, 0), |c| (c.turbo, c.zone));
+        let agents = listed.project.agents.rows.iter().filter(|a| !in_team(views, a)).collect();
+        Within { client, agents, teams: teams_of(views, zone), turbo, zone }
     }
 
-    for Listed { root, project: proj, routes, .. } in props.projects {
-        let proj_selected =
-            props.selection == Some(&TreeSelection::Project { project: root.clone() });
-        let mut head = render_project_row(root, proj, proj_selected);
-        if props.project_menu == Some(root.as_path()) {
-            // Over the rows below, under the row's ⋯.
-            head = div()
-                .self_stretch()
-                .style("position", "relative")
-                .child(head)
-                .child(render_project_menu(root, &proj.name));
-        }
-        tree_el = tree_el.child(head);
-        // Selected, a project says where it sends its acts, in plain words.
-        if proj_selected && !routes.is_empty() {
-            let said: Vec<String> = routes
-                .iter()
-                .map(|(act, h)| words::fill(&format!("desktop.routes.{act}"), &[("harness", h)]))
-                .collect();
-            tree_el = tree_el.child(
-                div()
-                    .layer("routing line")
-                    .self_stretch()
-                    .style("padding", "6px 16px 6px 32px")
-                    .border_bottom(palette::LINE)
-                    .font_size(12)
-                    .color(palette::MUTED)
-                    .text(format!("{}.", said.join("; "))),
-            );
-        }
-        if proj.folded {
+    fn agent_rows(&self, props: &TreeProps, root: &Path) -> Vec<Element> {
+        let row = |a: &&Agent| agent_row(props, root, self.client, a, self.turbo, self.zone);
+        self.agents.iter().map(row).collect()
+    }
+
+    /// The team alone: its lead, agents and coach, and how each stands, are on
+    /// its page.
+    fn team_rows(&self, props: &TreeProps, root: &Path) -> Vec<Element> {
+        self.teams.iter().map(|(view, team)| team_row(props, root, view, team)).collect()
+    }
+}
+
+/// What `q` finds, by project; or that it finds nothing.
+fn search_rows(props: &TreeProps, q: &str) -> Vec<Element> {
+    let low = q.to_lowercase();
+    let mut rows = Vec::new();
+    for listed in props.projects {
+        let mut found = Within::of(props, listed);
+        found.agents.retain(|a| tree::agent_matches(a, q));
+        found.teams.retain(|(_, t)| t.title.to_lowercase().contains(&low));
+        let total = found.agents.len() + found.teams.len();
+        if total == 0 {
             continue;
         }
-        let client = props.clients.iter().find(|c| c.root == *root);
-        if client.is_some_and(|c| c.preparing().is_some()) {
-            tree_el = tree_el.child(render_preparing());
-        } else if let Some(needs) = &proj.setup {
-            tree_el = tree_el.child(render_setup_checklist(needs));
+        rows.push(render_search_project_row(&listed.project, total));
+        if !found.agents.is_empty() {
+            rows.push(section("section AGENTS", words::word("tree.agents")));
         }
-
-        let (turbo, zone) = client.map_or((props.turbo, 0), |c| (c.turbo, c.zone));
-        let views = client.map(|c| &c.weaves[..]).unwrap_or_default();
-        tree_el = tree_el.child(section("section AGENTS", words::word("tree.agents")));
-        let agents: Vec<_> = proj.agents.rows.iter().filter(|a| !in_team(views, a)).collect();
-        if agents.is_empty() {
-            let none = div().font_size(12).color(palette::MUTED);
-            tree_el = tree_el.child(
-                row("row no agents", 36, 32, false).child(none.text(words::word("tree.no_agents"))),
-            );
+        rows.extend(found.agent_rows(props, &listed.root));
+        if !found.teams.is_empty() {
+            rows.push(section("section TEAMS", words::word("team.teams")));
         }
-        for a in agents {
-            tree_el = tree_el.child(agent_row(props, root, client, a, turbo, zone));
-        }
-        tree_el = tree_el.child(section("section TEAMS", words::word("team.teams")));
-        for (view, team) in &teams_of(views, zone) {
-            // The team alone: its lead, agents and coach, and how each
-            // stands, are on its page.
-            tree_el = tree_el.child(team_row(props, root, view, team));
-        }
-        let new = props.team.project == Some(root.as_path()) && props.team.weave.is_none();
-        tree_el = tree_el.child(
-            row("row new team", 40, 16, new)
-                .on_click(crate::action::TeamAct::New(root.clone()))
-                .child(
-                    div().font_size(13).color(palette::BLUE_BORDER).text(words::word("team.new")),
-                ),
-        );
-        tree_el = tree_el.child(section("section HISTORY", words::word("past.section"))).child(
-            row("row history", 36, 32, false).on_click(TreeAct::History(root.clone())).child(
-                div().font_size(12).color(palette::BLUE_BORDER).text(words::word("past.open")),
-            ),
+        rows.extend(found.team_rows(props, &listed.root));
+    }
+    if rows.is_empty() {
+        rows.push(
+            div()
+                .layer("search empty")
+                .self_stretch()
+                .pad(16, 16)
+                .font_size(13)
+                .color(palette::MUTED)
+                .text(words::fill("tree.search_none", &[("q", q)])),
         );
     }
+    rows
+}
 
-    tree_el
+/// A project's rows: itself and, unfolded, its agents, its teams and its
+/// History.
+fn project_rows(props: &TreeProps, listed: &Listed) -> Vec<Element> {
+    let (root, proj) = (&listed.root, &listed.project);
+    let selected = props.selection == Some(&TreeSelection::Project { project: root.clone() });
+    let mut rows = vec![project_head(props, listed, selected)];
+    if selected && !listed.routes.is_empty() {
+        rows.push(routing_line(&listed.routes));
+    }
+    if proj.folded {
+        return rows;
+    }
+    let within = Within::of(props, listed);
+    if within.client.is_some_and(|c| c.preparing().is_some()) {
+        rows.push(render_preparing());
+    } else if let Some(needs) = &proj.setup {
+        rows.push(render_setup_checklist(needs));
+    }
+    rows.push(section("section AGENTS", words::word("tree.agents")));
+    if within.agents.is_empty() {
+        let none = div().font_size(12).color(palette::MUTED);
+        rows.push(
+            row("row no agents", 36, 32, false).child(none.text(words::word("tree.no_agents"))),
+        );
+    }
+    rows.extend(within.agent_rows(props, root));
+    rows.push(section("section TEAMS", words::word("team.teams")));
+    rows.extend(within.team_rows(props, root));
+    let new = props.team.project == Some(root.as_path()) && props.team.weave.is_none();
+    rows.push(
+        row("row new team", 40, 16, new)
+            .on_click(crate::action::TeamAct::New(root.clone()))
+            .child(div().font_size(13).color(palette::BLUE_BORDER).text(words::word("team.new"))),
+    );
+    rows.push(section("section HISTORY", words::word("past.section")));
+    rows.push(
+        row("row history", 36, 32, false)
+            .on_click(TreeAct::History(root.clone()))
+            .child(div().font_size(12).color(palette::BLUE_BORDER).text(words::word("past.open"))),
+    );
+    rows
+}
+
+/// A project's own row, its menu under its ⋯ while that is open.
+fn project_head(props: &TreeProps, listed: &Listed, selected: bool) -> Element {
+    let (root, proj) = (&listed.root, &listed.project);
+    let head = render_project_row(root, proj, selected);
+    if props.project_menu != Some(root.as_path()) {
+        return head;
+    }
+    // Over the rows below, under the row's ⋯.
+    div()
+        .self_stretch()
+        .style("position", "relative")
+        .child(head)
+        .child(render_project_menu(root, &proj.name))
+}
+
+/// Selected, a project says where it sends its acts, in plain words.
+fn routing_line(routes: &[(&'static str, String)]) -> Element {
+    let said: Vec<String> = routes
+        .iter()
+        .map(|(act, h)| words::fill(&format!("desktop.routes.{act}"), &[("harness", h)]))
+        .collect();
+    div()
+        .layer("routing line")
+        .self_stretch()
+        .style("padding", "6px 16px 6px 32px")
+        .border_bottom(palette::LINE)
+        .font_size(12)
+        .color(palette::MUTED)
+        .text(format!("{}.", said.join("; ")))
 }
 
 /// The search field at the top of the sidebar, saying `placeholder` while empty.

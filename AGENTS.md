@@ -2,6 +2,8 @@
 
 Weft runs coding agents side by side on the person's machine. This repository holds its daemon, its desktop app and RingFrame.
 
+Read [ARCHITECTURE.md](ARCHITECTURE.md) for the parts and how they work together, and [ENGINEERING.md](ENGINEERING.md) before writing code.
+
 ## Commands
 
 ```sh

@@ -298,6 +298,8 @@ words! {
         /// The coach offers a change.
         Proposal = "proposal",
         CoachFailed = "coach_failed",
+        /// Git did not commit the team's files: no round started.
+        CoachHeld = "coach_held",
         CoachOff = "coach_off",
     }
 }

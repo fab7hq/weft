@@ -3,19 +3,19 @@
 use std::path::Path;
 use std::process::Command;
 
-pub use tempfile::TempDir;
+pub(crate) use tempfile::TempDir;
 
-pub fn tmp_dir() -> TempDir {
+pub(crate) fn tmp_dir() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
 }
 
-pub fn run(argv: &[&str]) {
+pub(crate) fn run(argv: &[&str]) {
     let out = Command::new(argv[0]).args(&argv[1..]).output().expect(argv[0]);
     assert!(out.status.success(), "{argv:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// A fresh Git worktree root to act as a consumer workspace.
-pub fn repo() -> TempDir {
+pub(crate) fn repo() -> TempDir {
     let dir = tmp_dir();
     let root = dir.path().to_string_lossy().to_string();
     run(&["git", "init", "-q", &root]);
@@ -37,7 +37,7 @@ pub fn repo() -> TempDir {
 }
 
 /// The workspace for a fixture repository, with `.fab7/rf/` already made.
-pub fn ws_for(path: &Path) -> crate::workspace::Workspace {
+pub(crate) fn ws_for(path: &Path) -> crate::workspace::Workspace {
     let ws = crate::workspace::resolve(Some(path), None).expect("resolve");
     ws.ensure().expect("ensure");
     ws
@@ -48,13 +48,13 @@ pub fn ws_for(path: &Path) -> crate::workspace::Workspace {
 /// need their own configuration cannot see each other's.
 static CONFIG_HOME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn fixture_config() -> std::path::PathBuf {
+pub(crate) fn fixture_config() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config")
 }
 
 /// A real config home, installed from the fixture bundle. The package ships no
 /// configuration; this stands in for a synced one.
-pub fn with_config_home<T>(body: impl FnOnce(&Path) -> T) -> T {
+pub(crate) fn with_config_home<T>(body: impl FnOnce(&Path) -> T) -> T {
     let guard = CONFIG_HOME.lock().unwrap_or_else(|e| e.into_inner());
     let home = tmp_dir();
     let was = std::env::var_os("HOME");
@@ -83,13 +83,13 @@ use serde_json::{Value, json};
 
 use crate::workspace::Workspace;
 
-pub fn head(root: &Path) -> String {
+pub(crate) fn head(root: &Path) -> String {
     let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "HEAD"]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// Write files (a `None` body deletes) and commit them.
-pub fn commit(root: &Path, files: &[(&str, Option<&str>)], message: &str) -> String {
+pub(crate) fn commit(root: &Path, files: &[(&str, Option<&str>)], message: &str) -> String {
     for (name, body) in files {
         let p = root.join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -117,7 +117,7 @@ pub fn commit(root: &Path, files: &[(&str, Option<&str>)], message: &str) -> Str
 
 /// An Ask as releases before 0.9 left one on record, confirmed: its words, its
 /// prompt and its two events. Nothing in RingFrame makes one any more.
-pub fn recorded_ask(ws: &Workspace, id: &str, words: &str, links: &[Value]) {
+pub(crate) fn recorded_ask(ws: &Workspace, id: &str, words: &str, links: &[Value]) {
     let kept = |role: &str, file: &str| {
         crate::store::publish(ws, &format!("asks/{id}/{file}"), words.as_bytes(), role).unwrap()
     };
@@ -148,7 +148,7 @@ pub fn recorded_ask(ws: &Workspace, id: &str, words: &str, links: &[Value]) {
 }
 
 /// Every file under a folder, with its bytes.
-pub fn files_under(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+pub(crate) fn files_under(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
@@ -162,7 +162,7 @@ pub fn files_under(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf,
 }
 
 /// A config home, a repository, and a workspace: what every Eval test needs.
-pub fn eval_bench<T>(body: impl FnOnce(&Workspace) -> T) -> T {
+pub(crate) fn eval_bench<T>(body: impl FnOnce(&Workspace) -> T) -> T {
     with_config_home(|_| {
         let repo = repo();
         let ws = ws_for(repo.path());
@@ -173,7 +173,7 @@ pub fn eval_bench<T>(body: impl FnOnce(&Workspace) -> T) -> T {
 /// An Eval's tasks answered one at a time until it settles: `fine`, by
 /// `answer_task`; otherwise every window is unexplained and every requirement
 /// not met. Returns the record.
-pub fn settled(ws: &Workspace, eval_id: &str, fine: bool) -> Value {
+pub(crate) fn settled(ws: &Workspace, eval_id: &str, fine: bool) -> Value {
     for _ in 0..40 {
         let got = crate::tasks::take(ws, eval_id, None).unwrap();
         if got["state"] == "done" {
@@ -192,7 +192,7 @@ pub fn settled(ws: &Workspace, eval_id: &str, fine: bool) -> Value {
 }
 
 /// The task file and brief RingFrame wrote for a task.
-pub fn task_parts(ws: &Workspace, task_id: &str) -> (Value, String) {
+pub(crate) fn task_parts(ws: &Workspace, task_id: &str) -> (Value, String) {
     let eval_id = task_id.split_once('~').expect("a task id").0;
     let dir = ws.rf_dir().join("tmp").join(format!("eval-{eval_id}"));
     let read = |p: &Path| std::fs::read_to_string(p).unwrap();
@@ -219,7 +219,7 @@ fn items_of(file: &Value) -> (Vec<String>, Vec<String>) {
 /// A question reader's answer: each item in a question of its own, of the
 /// first kind it allows, worded plainly; a `what_did_you_mean` quotes the
 /// start of the first message.
-pub fn questions_for(brief: &str) -> Value {
+pub(crate) fn questions_for(brief: &str) -> Value {
     let words: String = brief
         .split("## The requests\n\n=== ")
         .nth(1)
@@ -262,7 +262,7 @@ fn earlier_answers(brief: &str, now: &str, citations: &Value) -> Vec<Value> {
 
 /// A reader that finds nothing done: every unit unexplained, quoting its
 /// first added line, and every requirement not met.
-pub fn answer_task_wrong(ws: &Workspace, task_id: &str) {
+pub(crate) fn answer_task_wrong(ws: &Workspace, task_id: &str) {
     let (file, brief) = task_parts(ws, task_id);
     let doc = if file["kind"] == "question" {
         questions_for(&brief)
@@ -291,7 +291,7 @@ pub fn answer_task_wrong(ws: &Workspace, task_id: &str) {
 /// A reader that finds everything done: every unit serves every
 /// requirement, and every requirement is met, citing the first unit it can
 /// quote. Written where RingFrame said the answer goes.
-pub fn answer_task(ws: &Workspace, task_id: &str) {
+pub(crate) fn answer_task(ws: &Workspace, task_id: &str) {
     let (file, brief) = task_parts(ws, task_id);
     let doc = if file["kind"] == "question" {
         questions_for(&brief)
@@ -378,7 +378,7 @@ fn quote_in(windows: &str, w: &str) -> Option<String> {
 use crate::unit::{Kind, Said, Start, Unit};
 
 /// A session with nothing in it yet.
-pub fn session(id: &str) -> Unit {
+pub(crate) fn session(id: &str) -> Unit {
     Unit {
         kind: Kind::Session,
         id: id.into(),
@@ -395,22 +395,22 @@ pub fn session(id: &str) -> Unit {
 }
 
 /// The person's message.
-pub fn message(text: &str) -> Said {
+pub(crate) fn message(text: &str) -> Said {
     Said { at: "2026-12-20T09:00:00.000Z".into(), by: "person".into(), text: text.into() }
 }
 
 /// An agent's reply.
-pub fn reply(text: &str) -> Said {
+pub(crate) fn reply(text: &str) -> Said {
     Said { at: "2026-12-20T09:30:00.000Z".into(), by: "claude-code".into(), text: text.into() }
 }
 
 /// A unit's own file, no other session's.
-pub fn own(path: &str) -> crate::unit::OwnFile {
+pub(crate) fn own(path: &str) -> crate::unit::OwnFile {
     crate::unit::OwnFile { path: path.into(), shared: false }
 }
 
 /// A session that began at the project's commit and was asked `words`.
-pub fn asked(ws: &Workspace, id: &str, words: &str) -> Unit {
+pub(crate) fn asked(ws: &Workspace, id: &str, words: &str) -> Unit {
     let mut unit = session(id);
     unit.start.commit = Some(head(&ws.root));
     unit.messages = vec![message(words)];
@@ -418,7 +418,7 @@ pub fn asked(ws: &Workspace, id: &str, words: &str) -> Unit {
 }
 
 /// The unit writes these files and commits them. Returns the commit.
-pub fn works(ws: &Workspace, unit: &mut Unit, files: &[(&str, &str)]) -> String {
+pub(crate) fn works(ws: &Workspace, unit: &mut Unit, files: &[(&str, &str)]) -> String {
     let changed: Vec<(&str, Option<&str>)> = files.iter().map(|(p, t)| (*p, Some(*t))).collect();
     unit.files.extend(files.iter().map(|(path, _)| own(path)));
     commit(&ws.root, &changed, "work")
@@ -426,7 +426,7 @@ pub fn works(ws: &Workspace, unit: &mut Unit, files: &[(&str, &str)]) -> String 
 
 /// A session asked for something its change does, and the change: `src/`,
 /// `tests/` and `docs/`.
-pub fn a_sessions_work(ws: &Workspace) -> Unit {
+pub(crate) fn a_sessions_work(ws: &Workspace) -> Unit {
     let mut unit = asked(ws, "s1", "Add the uptime export to src/uptime.js with a test.");
     unit.replies = vec![reply("Added uptime and its test.")];
     works(
@@ -442,7 +442,7 @@ pub fn a_sessions_work(ws: &Workspace) -> Unit {
 }
 
 /// Seal the Eval at its own revision as the person, answering its questions.
-pub fn seal_with(
+pub(crate) fn seal_with(
     ws: &Workspace,
     eval_id: &str,
     disposition: &str,
@@ -462,13 +462,13 @@ pub fn seal_with(
 }
 
 /// Open an Eval of the unit as the person, or the code it is refused with.
-pub fn try_review(ws: &Workspace, unit: &Unit, request: &str) -> Result<String, String> {
+pub(crate) fn try_review(ws: &Workspace, unit: &Unit, request: &str) -> Result<String, String> {
     try_review_with(ws, unit, request, None, &crate::config::Overrides::default())
 }
 
 /// As `try_review`, with the reader of each role and what the readers must not
 /// do.
-pub fn try_review_with(
+pub(crate) fn try_review_with(
     ws: &Workspace,
     unit: &Unit,
     request: &str,
@@ -486,12 +486,15 @@ pub fn try_review_with(
 }
 
 /// Open an Eval of the unit, as a request of its own.
-pub fn review(ws: &Workspace, unit: &Unit) -> String {
+pub(crate) fn review(ws: &Workspace, unit: &Unit) -> String {
     try_review(ws, unit, &crate::ids::new_id("req")).unwrap()
 }
 
 /// What an Eval reads as changed: each file, with its diff.
-pub fn change_of(ws: &Workspace, eval_id: &str) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn change_of(
+    ws: &Workspace,
+    eval_id: &str,
+) -> std::collections::BTreeMap<String, String> {
     let read = |name: &str| -> Value {
         let path = ws.rf_dir().join(format!("evals/{eval_id}/{name}.json"));
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
@@ -507,7 +510,7 @@ pub fn change_of(ws: &Workspace, eval_id: &str) -> std::collections::BTreeMap<St
 
 /// The change between two commits as an Eval keeps it: each changed file, at
 /// the start and after, in a folder inside the repository's own `.git`.
-pub fn kept_between(root: &Path, from: &str, to: &str) -> crate::evidence::Repo {
+pub(crate) fn kept_between(root: &Path, from: &str, to: &str) -> crate::evidence::Repo {
     let git = |args: &[&str]| crate::evaluate::git_bytes(root, args, &[0]);
     let kept = root.join(".git").join(format!("kept-{from}-{to}"));
     let changed = git(&["diff", "--no-renames", "--name-only", "-z", from, to]).unwrap();

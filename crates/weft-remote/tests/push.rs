@@ -67,7 +67,7 @@ fn a_push_goes_when_an_agent_waits_for_a_person_who_is_away() {
     let ask = asks(&mut d, &agent, 1);
     wait_for(1);
     let push = &pushes()[0];
-    let plain = web_push_native::decrypt(push.body.clone(), &browser, &auth.into()).unwrap();
+    let plain = web_push_native::decrypt(push.body.clone(), &browser, &auth).unwrap();
     let payload: Value = serde_json::from_slice(&plain).unwrap();
     assert_eq!(
         payload,
@@ -75,7 +75,7 @@ fn a_push_goes_when_an_agent_waits_for_a_person_who_is_away() {
     );
     assert_eq!(push.headers["ttl"], "3600");
     assert_eq!(push.headers["urgency"], "high");
-    assert_eq!(push.headers["topic"], agent.as_str());
+    assert_eq!(push.headers["topic"].len(), 32, "what a push service takes");
     assert_eq!(push.headers["content-encoding"], "aes128gcm");
     let authorization = &push.headers["authorization"];
     assert!(

@@ -35,9 +35,7 @@ use super::work::called;
 /// their agents' rows' order, each agent's oldest first.
 pub fn of(view: &Value) -> Value {
     let agents: Vec<&Value> = list(&view["agents"]).collect();
-    let team = &view["team"];
     let now = Now::of(view);
-    let lead = agents.iter().find(|a| a["role"] == "lead");
     let change = view["making"]["kind"] == "change";
     let runs = Runs::of(view);
     let row = |kind: &str, name: &str, step: Option<&Value>| {
@@ -62,17 +60,12 @@ pub fn of(view: &Value) -> Value {
         })
     };
 
-    let mut rows: Vec<Value> = lead
-        .and_then(|l| l["name"].as_str())
-        .map(|name| row("lead", name, None))
-        .into_iter()
-        .collect();
-    let lead_name = lead.and_then(|l| l["name"].as_str());
-    let coach = agents.iter().find(|a| a["role"] == "coach").and_then(|a| a["name"].as_str());
-    let declared: Vec<&Value> = list(&team["steps"]).collect();
-    // The rows of each step: one, or one for each of its copies.
-    let mut placed: Vec<std::ops::Range<usize>> = Vec::new();
-    for step in &declared {
+    let named_as =
+        |role: &str| agents.iter().find(|a| a["role"] == role).and_then(|a| a["name"].as_str());
+    let (lead, coach) = (named_as("lead"), named_as("coach"));
+    let mut rows: Vec<Value> = lead.map(|name| row("lead", name, None)).into_iter().collect();
+    let mut steps: Vec<Placed> = Vec::new();
+    for step in list(&view["team"]["steps"]) {
         let name = step["agent"].as_str().unwrap_or_default();
         let of = row("step", name, Some(step));
         let from = rows.len();
@@ -80,41 +73,63 @@ pub fn of(view: &Value) -> Value {
             copies if copies.is_empty() => rows.push(of),
             copies => rows.extend(copies.into_iter().map(|c| one_of_many(&of, c, &now, &runs))),
         }
-        placed.push(from..rows.len());
+        steps.push(Placed { step, rows: from..rows.len() });
     }
     // Agents the steps leave out (or every agent, with no steps): the lead
     // picks them, so they have no lines.
-    let named = |n: &str| declared.iter().any(|s| s["agent"] == n);
+    let named = |n: &str| steps.iter().any(|s| s.step["agent"] == n);
     for a in &agents {
         let name = a["name"].as_str().unwrap_or_default();
-        if Some(name) != lead_name && Some(name) != coach && !named(name) {
+        if Some(name) != lead && Some(name) != coach && !named(name) {
             rows.push(row("step", name, None));
         }
     }
+    let lanes = set_lanes(&steps, &mut rows);
+    let edges = join(&steps, &mut rows);
+    // The coach takes no steps: it changes the team.
+    if let Some(name) = coach {
+        rows.push(row("coach", name, None));
+    }
+    let panes = panes(view, &rows);
+    json!({"rows": rows, "edges": edges, "lanes": lanes, "panes": panes})
+}
 
-    // Lanes: a step's depth is one more than the deepest step it waits for;
-    // steps of one depth sit side by side, in the order listed.
+/// A step `team.md` lists, and its rows: one, or one for each of its copies.
+struct Placed<'a> {
+    step: &'a Value,
+    rows: std::ops::Range<usize>,
+}
+
+/// Sets each step's lane, and gives how many there are. A step's depth is one
+/// more than the deepest step it waits for; steps of one depth sit side by
+/// side, in the order listed.
+fn set_lanes(steps: &[Placed], rows: &mut [Value]) -> usize {
     let mut depth: Vec<usize> = Vec::new();
     let mut lanes = 1;
-    for (i, step) in declared.iter().enumerate() {
-        let d = list(&step["after"])
+    for (i, placed) in steps.iter().enumerate() {
+        let d = list(&placed.step["after"])
             .filter_map(Value::as_str)
-            .filter_map(|a| declared.iter().position(|s| s["agent"] == a))
+            .filter_map(|a| steps.iter().position(|s| s.step["agent"] == a))
             .filter(|&j| j < i)
             .map(|j| depth[j] + 1)
             .max()
             .unwrap_or(0);
-        let beside = (0..i).filter(|&j| depth[j] == d).map(|j| placed[j].len()).sum::<usize>();
+        let beside = (0..i).filter(|&j| depth[j] == d).map(|j| steps[j].rows.len()).sum::<usize>();
         depth.push(d);
-        lanes = lanes.max(beside + placed[i].len());
-        for (lane, at) in placed[i].clone().enumerate() {
+        lanes = lanes.max(beside + placed.rows.len());
+        for (lane, at) in placed.rows.clone().enumerate() {
             rows[at]["lane"] = (beside + lane).into();
         }
     }
     for r in rows.iter_mut().filter(|r| r["kind"] == "step" && r["lane"].is_null()) {
         r["lane"] = 0.into();
     }
+    lanes
+}
 
+/// The lines between the steps' rows; and each row waits `after` the rows it
+/// is joined to, by what they are called.
+fn join(steps: &[Placed], rows: &mut [Value]) -> Vec<Value> {
     let of = |name: &str| -> Vec<usize> {
         let is = |r: &Value| r["kind"] == "step" && r["agent"] == name;
         (0..rows.len()).filter(|&i| is(&rows[i])).collect()
@@ -126,10 +141,10 @@ pub fn of(view: &Value) -> Value {
         }
     };
     let mut waits: Vec<(usize, Vec<Value>)> = Vec::new();
-    for (step, at) in declared.iter().zip(&placed) {
-        let here: Vec<usize> = at.clone().collect();
+    for placed in steps {
+        let here: Vec<usize> = placed.rows.clone().collect();
         let mut after = Vec::new();
-        for a in list(&step["after"]).filter_map(Value::as_str) {
+        for a in list(&placed.step["after"]).filter_map(Value::as_str) {
             let before = of(a);
             join(&before, &here, false);
             match before.is_empty() {
@@ -138,19 +153,14 @@ pub fn of(view: &Value) -> Value {
             }
         }
         waits.extend(here.iter().map(|&i| (i, after.clone())));
-        if let Some(back) = step["back"].as_str() {
+        if let Some(back) = placed.step["back"].as_str() {
             join(&here, &of(back), true);
         }
     }
     for (i, after) in waits {
         rows[i]["after"] = after.into();
     }
-    // The coach takes no steps: it changes the team.
-    if let Some(name) = coach {
-        rows.push(row("coach", name, None));
-    }
-    let panes = panes(view, &rows);
-    json!({"rows": rows, "edges": edges, "lanes": lanes, "panes": panes})
+    edges
 }
 
 /// Its agent's live pane, the newest. A step run for each of many has none of
@@ -979,7 +989,7 @@ mod tests {
         let panes: Vec<&Value> = list(&rows["panes"]).map(|p| &p["name"]).collect();
         assert_eq!(panes, ["scout", "analyst.1", "analyst.2"]);
 
-        let mut over = v.clone();
+        let mut over = v;
         (over["items"]["day"]["state"], over["queued"]) = ("done".into(), json!([]));
         let rows = of(&over);
         assert_eq!(names(&rows)[2], "analyst:0:working");
@@ -1212,7 +1222,7 @@ mod tests {
         let held: Vec<Value> = work(&v2).iter().map(|w| w["state"].clone()).collect();
         assert_eq!(held, ["held", "held", "held", "done", "done"]);
 
-        let mut v3 = v.clone();
+        let mut v3 = v;
         v3["items"]["r29"]["state"] = "not_done".into();
         v3["items"]["r29"]["steps"][0]["reply"] = "No source for 2.".into();
         v3["items"]["r30"]["state"] = "stopped".into();

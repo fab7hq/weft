@@ -42,13 +42,7 @@ pub fn change(
     change: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(), String> {
     let out = change(&text(path)?)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("config.toml was not written: {e}"))?;
-    }
-    let part = path.with_extension("toml.part");
-    std::fs::write(&part, out)
-        .and_then(|()| std::fs::rename(&part, path))
-        .map_err(|e| format!("config.toml was not written: {e}"))
+    crate::kept::write(path, out).map_err(|e| format!("config.toml was not written: {e}"))
 }
 
 /// The files `config.toml` replaced. One found beside it is named, not read.

@@ -197,39 +197,6 @@ fn git(root: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
     Command::new("git").arg("-C").arg(root).args(args).output()
 }
 
-/// A path a caller named, confined to the opened directory.
-///
-/// Everything RingFrame itself reads and writes stays inside the workspace, but
-/// for its own cache of read-only snapshots (`snapshots.rs`), which no caller
-/// names. A
-/// staged directory is read and then deleted, so one that escaped would have
-/// RingFrame remove something nobody opened; a subject outside it would have
-/// the record describe a tree this workspace does not hold. Symlinks are
-/// followed first, so a link inside pointing out does not get through.
-///
-/// What a harness reads or writes once the prompt reaches it is not this —
-/// that is the harness's own permission model, and RingFrame does not own it.
-pub fn within(ws: &Workspace, path: &Path) -> Result<PathBuf, WorkspaceError> {
-    // Not `canonical_path`: it tolerates a path that does not exist and leaves
-    // `..` in it, and `starts_with` reads those components literally. A path
-    // RingFrame is about to read or delete has to resolve for real.
-    let full = path.canonicalize().map_err(|e| {
-        WorkspaceError::new("workspace.outside", format!("{}: {e}", path.display()))
-    })?;
-    if !full.starts_with(&ws.root) {
-        return Err(WorkspaceError::new(
-            "workspace.outside",
-            format!(
-                "{} is outside the workspace at {}; RingFrame reads and writes only \
-                 inside the directory it was opened in",
-                full.display(),
-                ws.root.display()
-            ),
-        ));
-    }
-    Ok(full)
-}
-
 /// Git is a hard requirement: Eval diffs it and Seal names a commit as the
 /// subject. Refused here rather than at Eval, so that no Ask is ever recorded
 /// in a workspace whose work could not later be evaluated or sealed.
@@ -735,81 +702,111 @@ fn install_from(
     let home_dir = config::home();
     std::fs::create_dir_all(&home_dir).map_err(io("config.source"))?;
     set_private(&home_dir).map_err(io("config.source"))?;
-    let stage_of = |near: &Path| {
-        near.join(format!(".staging-{}-{}", std::process::id(), crate::ids::random_hex(4)))
-    };
-    let staged = stage_of(&home_dir);
-    let staged_parts: Vec<(PathBuf, &Part)> = parts
-        .iter()
-        .map(|p| (stage_of(p.to.parent().unwrap_or_else(|| Path::new("."))), p))
-        .collect();
-    let clear = || {
-        let _ = std::fs::remove_dir_all(&staged);
-        for (s, _) in &staged_parts {
+    let staged = Staged::beside(&home_dir, parts);
+    for parent in parts.iter().filter_map(|p| p.to.parent()) {
+        std::fs::create_dir_all(parent).map_err(io("config.source"))?;
+    }
+    let outcome = match source {
+        Some(src) => staged.take_folder(src, progress),
+        None => staged.take_release(from, &home_dir, progress),
+    }
+    .and_then(|revision| Ok((staged.put(&revision)?, revision)));
+    staged.clear();
+    let (leftovers, revision) = outcome?;
+    Ok(json!({
+        "rf_dir": home_dir.to_string_lossy(),
+        "config": config::config_dir().to_string_lossy(),
+        "revision": revision,
+        "parts": parts.iter().map(|p| p.to.to_string_lossy().to_string()).collect::<Vec<_>>(),
+        "leftovers": leftovers,
+    }))
+}
+
+/// The folders an install is put together in, each beside where it goes.
+struct Staged<'a> {
+    /// RingFrame's configuration.
+    config: PathBuf,
+    folders: Vec<(PathBuf, &'a Part)>,
+    parts: &'a [Part],
+}
+
+impl<'a> Staged<'a> {
+    /// Names the folders; none is made yet.
+    fn beside(home: &Path, parts: &'a [Part]) -> Self {
+        let stage_of = |near: &Path| {
+            near.join(format!(".staging-{}-{}", std::process::id(), crate::ids::random_hex(4)))
+        };
+        let folder = |p: &'a Part| (stage_of(p.to.parent().unwrap_or_else(|| Path::new("."))), p);
+        Staged { config: stage_of(home), folders: parts.iter().map(folder).collect(), parts }
+    }
+
+    /// Removes what is staged still. A folder already in its place is not
+    /// there to remove.
+    fn clear(&self) {
+        let _ = std::fs::remove_dir_all(&self.config);
+        for (s, _) in &self.folders {
             let _ = std::fs::remove_dir_all(s);
         }
-    };
-    for (_, p) in &staged_parts {
-        if let Some(parent) = p.to.parent() {
-            std::fs::create_dir_all(parent).map_err(io("config.source"))?;
-        }
     }
-    let outcome = (|| {
-        let (revision, _) = match source {
-            Some(src) => {
-                progress(SyncStep::Installing);
-                let src = canonical_path(src).map_err(io("config.source"))?;
-                if !src.join("harnesses").is_dir() {
-                    return Err(WorkspaceError::new(
-                        "config.source",
-                        format!("{} has no harnesses/ directory", src.display()),
-                    ));
+
+    /// Copies a configuration folder in, with its parts under the folder two
+    /// up, and checks it. Gives what it is recorded as.
+    fn take_folder(
+        &self,
+        src: &Path,
+        progress: &dyn Fn(SyncStep),
+    ) -> Result<String, WorkspaceError> {
+        progress(SyncStep::Installing);
+        let src = canonical_path(src).map_err(io("config.source"))?;
+        if !src.join("harnesses").is_dir() {
+            return Err(WorkspaceError::new(
+                "config.source",
+                format!("{} has no harnesses/ directory", src.display()),
+            ));
+        }
+        copy_tree(&src, &self.config).map_err(io("config.source"))?;
+        if !self.folders.is_empty() {
+            let products = src.parent().and_then(Path::parent).unwrap_or(&src);
+            stage_parts(products, &self.folders, &src.display().to_string())?;
+        }
+        let bundle = bundle_manifest(&src)?;
+        validate(&self.config, bundle.as_deref(), self.parts)?;
+        Ok(folder_revision(&src))
+    }
+
+    /// Downloads and unpacks the newest release this build reads, and checks
+    /// it. Gives its tag.
+    fn take_release(
+        &self,
+        from: &Releases<'_>,
+        near: &Path,
+        progress: &dyn Fn(SyncStep),
+    ) -> Result<String, WorkspaceError> {
+        progress(SyncStep::Finding);
+        let mut refused = None;
+        for tag in compatible(from, 3, self.parts)? {
+            progress(SyncStep::Downloading);
+            let raw = (from.archive)(&tag)?;
+            progress(SyncStep::Installing);
+            let checked = unpack(&tag, &raw, near, &self.config, &self.folders)
+                .and_then(|b| validate(&self.config, b.as_deref(), self.parts));
+            match checked {
+                Ok(()) => return Ok(tag),
+                // Refused once read: the next older release may be one this build reads.
+                Err(e) if e.code == "config.schema" => {
+                    self.clear();
+                    refused = Some(e);
                 }
-                copy_tree(&src, &staged).map_err(io("config.source"))?;
-                if !staged_parts.is_empty() {
-                    let products = src.parent().and_then(Path::parent).unwrap_or(&src);
-                    stage_parts(products, &staged_parts, &src.display().to_string())?;
-                }
-                let bundle = bundle_manifest(&src)?;
-                validate(&staged, bundle.as_deref(), parts)?;
-                (folder_revision(&src), bundle)
+                Err(e) => return Err(e),
             }
-            None => {
-                progress(SyncStep::Finding);
-                let tags = compatible(from, 3, parts)?;
-                let mut tried = None;
-                let mut got = None;
-                for tag in &tags {
-                    progress(SyncStep::Downloading);
-                    let raw = (from.archive)(tag)?;
-                    progress(SyncStep::Installing);
-                    let unpacked = unpack(tag, &raw, &home_dir, &staged, &staged_parts)
-                        .and_then(|b| validate(&staged, b.as_deref(), parts).map(|()| b));
-                    match unpacked {
-                        Ok(b) => {
-                            got = Some((tag.clone(), b));
-                            break;
-                        }
-                        // Refused once read: the next older release may be one this build reads.
-                        Err(e) if e.code == "config.schema" => {
-                            clear();
-                            tried = Some(e);
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                match (got, tried) {
-                    (Some(found), _) => found,
-                    (None, Some(e)) => return Err(e),
-                    (None, None) => {
-                        return Err(WorkspaceError::new(
-                            "config.no_release",
-                            "no release to install",
-                        ));
-                    }
-                }
-            }
-        };
+        }
+        Err(refused
+            .unwrap_or_else(|| WorkspaceError::new("config.no_release", "no release to install")))
+    }
+
+    /// Puts every folder in its place. Gives the old ones that could not be
+    /// removed.
+    fn put(&self, revision: &str) -> Result<Vec<String>, WorkspaceError> {
         let mut leftovers = Vec::new();
         // Each folder records the release, and a part the schema it was read as.
         let mut put =
@@ -825,21 +822,12 @@ fn install_from(
                 }
                 Ok(())
             };
-        put(&staged, &config::config_dir(), None)?;
-        for (s, p) in &staged_parts {
+        put(&self.config, &crate::config::config_dir(), None)?;
+        for (s, p) in &self.folders {
             put(s, &p.to, Some(&p.schema))?;
         }
-        Ok((revision, leftovers))
-    })();
-    clear();
-    let (revision, leftovers) = outcome?;
-    Ok(json!({
-        "rf_dir": home_dir.to_string_lossy(),
-        "config": config::config_dir().to_string_lossy(),
-        "revision": revision,
-        "parts": parts.iter().map(|p| p.to.to_string_lossy().to_string()).collect::<Vec<_>>(),
-        "leftovers": leftovers,
-    }))
+        Ok(leftovers)
+    }
 }
 
 /// What a configuration installed from a folder is recorded as: `bundled <tag>` when the folder
@@ -1132,30 +1120,6 @@ mod tests {
         assert_eq!(folder_revision(&config), "local");
         std::fs::write(dir.path().join("fab7/.revision"), "v0.8.0\n").unwrap();
         assert_eq!(folder_revision(&config), "bundled v0.8.0");
-    }
-
-    #[test]
-    fn a_path_outside_the_opened_directory_is_refused() {
-        let dir = crate::testing::tmp_dir();
-        let ws = resolve(Some(dir.path()), None).unwrap();
-        std::fs::create_dir_all(ws.root.join("inside")).unwrap();
-        assert_eq!(within(&ws, &ws.root.join("inside")).unwrap(), ws.root.join("inside"));
-        assert_eq!(within(&ws, &ws.root).unwrap(), ws.root, "the root itself is within it");
-
-        let outside = crate::testing::tmp_dir();
-        let e = within(&ws, outside.path()).unwrap_err();
-        assert_eq!(e.code, "workspace.outside");
-
-        // `..` does not get through, and neither does a link that leads out.
-        assert!(within(&ws, &ws.root.join("inside/../..")).is_err());
-        std::os::unix::fs::symlink(outside.path(), ws.root.join("link")).unwrap();
-        assert!(
-            within(&ws, &ws.root.join("link")).is_err(),
-            "a link inside pointing out is still out"
-        );
-
-        // A path that does not resolve is refused rather than guessed at.
-        assert!(within(&ws, &ws.root.join("not-there")).is_err());
     }
 
     #[test]

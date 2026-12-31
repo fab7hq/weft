@@ -9,6 +9,9 @@ license = "Apache-2.0"
 # This crate may not reach the filesystem, a process, the network or
 # a terminal. Every dependency added here has to keep that true — which is why
 # every one of them parses.
+[lints]
+workspace = true
+
 [dependencies]
 # They parse and hash; pulldown-cmark reads an agent's markdown. Nothing here
 # reaches anything, which is the rule this list keeps.

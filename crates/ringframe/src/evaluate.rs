@@ -304,15 +304,6 @@ pub(crate) fn change_view(ws: &Workspace, eval_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The checks the person's words and the plan steps they name state.
-pub(crate) fn stated_checks(view: &Value, words: &[String]) -> Vec<String> {
-    let steps: Vec<String> = array_of(view, "requirements")
-        .iter()
-        .flat_map(|r| [str_of(r, "text"), str_of(r, "done_when")])
-        .collect();
-    crate::checks::find(words.iter().chain(steps.iter()).map(String::as_str))
-}
-
 /// What RingFrame knows that bears on a change.
 pub(crate) struct Known {
     /// Read-only copies of the product before and after it, and its rules.

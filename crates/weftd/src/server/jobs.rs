@@ -65,16 +65,28 @@ pub(super) enum Move {
     End(Result<(), String>),
 }
 
+/// What each [`Handle`] of a job being done has a copy of: how many there
+/// are, whatever became of their threads.
+#[derive(Default)]
+struct Held(Arc<()>);
+
 /// Makes jobs: each gets an id unique for this daemon's run.
 #[derive(Clone)]
 pub(super) struct Jobs {
     tx: Sender<Wake>,
     next: Arc<AtomicU64>,
+    held: Arc<Held>,
 }
 
 impl Jobs {
     pub(super) fn new(tx: Sender<Wake>) -> Self {
-        Jobs { tx, next: Arc::new(AtomicU64::new(1)) }
+        Jobs { tx, next: Arc::new(AtomicU64::new(1)), held: Default::default() }
+    }
+
+    /// Whether a job is being done: some thread, or the run loop, holds one.
+    /// One whose thread died is not.
+    pub(super) fn working(&self) -> bool {
+        Arc::strong_count(&self.held.0) > 1
     }
 
     /// A job of `kind` on `on`, in `project` or the machine's when none,
@@ -88,7 +100,7 @@ impl Jobs {
         steps: Vec<JobStep>,
     ) -> Handle {
         let id = format!("job_{}", self.next.fetch_add(1, Ordering::Relaxed));
-        let handle = Handle { id, tx: self.tx.clone() };
+        let handle = Handle { id, tx: self.tx.clone(), _held: Some(Arc::clone(&self.held.0)) };
         handle.tell(Move::Begin { kind: kind.to_string(), on, project, call, steps });
         handle
     }
@@ -99,11 +111,19 @@ impl Jobs {
 pub(super) struct Handle {
     pub(super) id: String,
     tx: Sender<Wake>,
+    /// The job is being done while this is held; none when it only waits.
+    _held: Option<Arc<()>>,
 }
 
 impl Handle {
     fn tell(&self, change: Move) {
         let _ = self.tx.send(Wake::Progress { id: self.id.clone(), change });
+    }
+
+    /// The same job, which waits for the person or another program: ending
+    /// this process cuts nothing off.
+    pub(super) fn waiting(self) -> Self {
+        Handle { _held: None, ..self }
     }
 
     pub(super) fn now(&self, i: usize) {
@@ -415,6 +435,20 @@ mod tests {
             steps,
         };
         assert!(board.apply("job_1", begin, at).is_none());
+    }
+
+    #[test]
+    fn a_job_works_until_its_last_holder_lets_go_unless_it_only_waits() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let jobs = Jobs::new(tx);
+        let begin = || jobs.clone().begin("seal", JobOn::default(), None, None, Vec::new());
+        let (job, waits) = (begin(), begin().waiting());
+        let also = job.clone();
+        drop(job);
+        assert!(jobs.working());
+        drop(also);
+        assert!(!jobs.working());
+        drop(waits);
     }
 
     #[test]

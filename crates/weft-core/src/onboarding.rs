@@ -231,11 +231,6 @@ impl Row {
     fn states(&self) -> impl Iterator<Item = &State> {
         std::iter::once(&self.state).chain(self.accounts.iter().flatten().map(|a| &a.state))
     }
-
-    /// The row as the view prints it: the mark, the name, and what it needs.
-    pub fn line(&self) -> String {
-        format!("{}  {:<14}{}", self.state.mark(), self.title, self.state.words())
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,18 +294,6 @@ impl View {
                 .iter()
                 .any(|r| matches!(r.state, State::Ready { .. } | State::Behind { .. }))
             && self.rows.iter().any(|r| r.state.next().is_some())
-    }
-
-    /// Something is behind, or found and not set up: what marks Updates.
-    /// A harness that is not on this machine lights nothing.
-    pub fn needs_anything(&self) -> bool {
-        self.weft_behind
-            || self.configuration_behind
-            || self
-                .rows
-                .iter()
-                .flat_map(Row::states)
-                .any(|s| matches!(s, State::Behind { .. } | State::NotSetUp | State::Failed { .. }))
     }
 
     /// The mark of Weft's own row: behind, installed and waiting, not asked
@@ -644,17 +627,7 @@ mod tests {
             ("…", "checking", None)
         );
         let v = View { pending_release: true, rows: vec![r], ..View::default() };
-        assert!(!v.needs_anything() && !v.wants_setting_up() && !v.proceeds());
-    }
-
-    /// A row reads its mark, its title and its state, and nothing else.
-    #[test]
-    fn a_row_reads_its_title_then_its_state() {
-        let h = harness("antigravity");
-        let r = row(&h, Some((Readiness::Ready, None)), None);
-        assert_eq!(r.line(), format!("✓  {:<14}ready", h.title));
-        let r = row(&h, Some((Readiness::Missing(Gap::Plugin), None)), None);
-        assert!(r.line().ends_with(&format!("{:<14}not set up", h.title)), "{}", r.line());
+        assert!(!v.wants_setting_up() && !v.proceeds());
     }
 
     /// A file that can add the marketplace but names no install is still set
@@ -705,7 +678,7 @@ mod tests {
             (r.state.words().as_str(), r.state.next()),
             ("plugin 0.1.2 → 0.1.3", Some(Next::Update))
         );
-        let mut bare = claude.clone();
+        let mut bare = claude;
         bare.install_plugin = None;
         bare.update_plugin = None;
         assert_eq!(
@@ -726,16 +699,13 @@ mod tests {
         let not_set = |h: &Harness| row(h, Some((Readiness::Missing(Gap::Plugin), None)), None);
         let mut v =
             View { rows: vec![not_set(&claude), row(&codex, None, None)], ..View::default() };
-        assert!(v.wants_setting_up() && v.needs_anything());
+        assert!(v.wants_setting_up());
         assert!(!v.proceeds(), "a harness is set up from its own row, not by Update all");
         v.rows[0] = row(&claude, Some((Readiness::Ready, None)), None);
         assert!(!v.wants_setting_up(), "one ready is enough");
-        assert!(
-            !v.needs_anything() && !v.proceeds(),
-            "a harness not on this machine lights nothing"
-        );
+        assert!(!v.proceeds(), "a harness not on this machine lights nothing");
         v.configuration_behind = true;
-        assert!(v.needs_anything() && v.proceeds());
+        assert!(v.proceeds());
     }
 
     #[test]

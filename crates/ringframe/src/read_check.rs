@@ -240,6 +240,126 @@ struct Unit {
     members: Vec<String>,
 }
 
+impl Unit {
+    /// A committed folder, taken whole with one line that marks it generated.
+    fn marked(dir: &str, kind: &'static str) -> Unit {
+        Unit { path: dir.into(), kind, line: marked_line(dir), members: vec![dir.into()] }
+    }
+}
+
+/// What a folder holds, with all the folders in it.
+#[derive(Default)]
+struct Held {
+    tracked: bool,
+    /// Something that is neither data nor media.
+    other: bool,
+    /// A file a person wrote.
+    written: bool,
+    /// How many data and media files.
+    data: usize,
+    media: usize,
+}
+
+/// Every folder of the project, and what it holds.
+struct Folders(BTreeMap<String, Held>);
+
+impl Folders {
+    /// Counts each file in every folder it is in.
+    fn of(files: &[File]) -> Folders {
+        let mut held: BTreeMap<String, Held> = BTreeMap::new();
+        for f in files {
+            let sort = f.sort();
+            for dir in folders_of(&f.path) {
+                let h = held.entry(dir.to_string()).or_default();
+                h.tracked |= f.tracked;
+                // An empty file (`.gitkeep`) holds nothing a line could hide.
+                if !f.skipped && f.size > 0 {
+                    h.other |= sort == Sort::Other;
+                    h.written |= f.written();
+                }
+                match sort {
+                    Sort::Data => h.data += 1,
+                    Sort::Media => h.media += 1,
+                    Sort::Other => {}
+                }
+            }
+        }
+        Folders(held)
+    }
+
+    /// Whether everything in a folder is data or media.
+    fn pure(&self, dir: &str) -> bool {
+        self.0.get(dir).is_some_and(|h| !h.other)
+    }
+
+    /// Whether folders of data and media are named by the one or the other.
+    fn kind_of(&self, dirs: &[String]) -> &'static str {
+        let (data, media) = dirs
+            .iter()
+            .filter_map(|d| self.0.get(d))
+            .fold((0, 0), |(d, m), h| (d + h.data, m + h.media));
+        if data >= media { "data_bulk" } else { "committed_media" }
+    }
+
+    /// Build output: the outermost folder a build tool writes, holding
+    /// nothing a person wrote.
+    fn builds(&self) -> Vec<String> {
+        let build = |d: &str| BUILD_DIRS.contains(&last_name(d));
+        self.0
+            .iter()
+            .filter(|(d, h)| h.tracked && !h.written && build(d))
+            .filter(|(d, _)| !folders_of(d).any(|up| up != d.as_str() && build(up)))
+            .map(|(d, _)| d.clone())
+            .collect()
+    }
+
+    /// Data and media: the outermost folders holding nothing else, outside
+    /// the build output.
+    fn tops(&self, builds: &[String]) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(d, _)| self.pure(d) && parent_of(d).is_none_or(|p| !self.pure(p)))
+            // A folder Git tracks nothing in is output to ignore, not data.
+            .filter(|(_, h)| h.tracked)
+            .map(|(d, _)| d)
+            .filter(|d| !builds.iter().any(|b| under(d, b)))
+            .cloned()
+            .collect()
+    }
+
+    /// Siblings taken together: folders alike but for one name, when every
+    /// folder of that shape holds data or media alone. The most first.
+    fn siblings(&self, tops: &[String]) -> Vec<Unit> {
+        let mut shapes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for d in tops {
+            let names: Vec<&str> = d.trim_end_matches('/').split('/').collect();
+            for i in 0..names.len() {
+                let mut shape = names.clone();
+                shape[i] = "*";
+                shapes.entry(format!("{}/", shape.join("/"))).or_default().push(d.clone());
+            }
+        }
+        let mut shapes: Vec<(String, Vec<String>)> =
+            shapes.into_iter().filter(|(_, m)| m.len() > 1).collect();
+        shapes.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        shapes
+            .into_iter()
+            .filter(|(shape, _)| {
+                self.0.keys().filter(|d| matches_shape(d, shape)).all(|d| self.pure(d))
+            })
+            .map(|(shape, members)| Unit {
+                kind: self.kind_of(&members),
+                line: members.iter().all(|m| plain(m)).then(|| Fix {
+                    file: ATTRIBUTES.into(),
+                    line: format!("{shape}** linguist-generated=true"),
+                }),
+                path: shape,
+                members,
+            })
+            .collect()
+    }
+}
+
 impl Project {
     fn read(root: &Path) -> Option<Project> {
         let listed = |args: &[&str]| -> Option<Vec<String>> {
@@ -314,114 +434,14 @@ impl Project {
     /// project so a line never hides a file a person wrote anywhere it
     /// reaches.
     fn units(&self) -> Vec<Unit> {
-        // Per folder: whether everything in it is data or media, whether it
-        // holds a written file, and how many data and media files.
-        #[derive(Default)]
-        struct Held {
-            tracked: bool,
-            other: bool,
-            written: bool,
-            data: usize,
-            media: usize,
-        }
-        let mut held: BTreeMap<String, Held> = BTreeMap::new();
-        for f in &self.files {
-            let sort = f.sort();
-            for dir in folders_of(&f.path) {
-                let h = held.entry(dir.to_string()).or_default();
-                h.tracked |= f.tracked;
-                // An empty file (`.gitkeep`) holds nothing a line could hide.
-                if !f.skipped && f.size > 0 {
-                    h.other |= sort == Sort::Other;
-                    h.written |= f.written();
-                }
-                match sort {
-                    Sort::Data => h.data += 1,
-                    Sort::Media => h.media += 1,
-                    Sort::Other => {}
-                }
-            }
-        }
-        let pure = |d: &str| held.get(d).is_some_and(|h| !h.other);
-        let kind_of = |dirs: &[String]| {
-            let (data, media) = dirs
-                .iter()
-                .filter_map(|d| held.get(d))
-                .fold((0, 0), |(d, m), h| (d + h.data, m + h.media));
-            if data >= media { "data_bulk" } else { "committed_media" }
-        };
-        let mut units = Vec::new();
-
-        // Build output: the outermost folder a build tool writes, holding
-        // nothing a person wrote.
-        let builds: Vec<String> = held
-            .iter()
-            .filter(|(d, h)| {
-                h.tracked
-                    && !h.written
-                    && BUILD_DIRS.contains(&last_name(d))
-                    && !folders_of(d)
-                        .any(|up| up != d.as_str() && BUILD_DIRS.contains(&last_name(up)))
-            })
-            .map(|(d, _)| d.clone())
-            .collect();
-        for d in &builds {
-            units.push(Unit {
-                path: d.clone(),
-                kind: "committed_build",
-                line: marked_line(d),
-                members: vec![d.clone()],
-            });
-        }
-
-        // Data and media: the outermost folders holding nothing else.
-        let tops: Vec<String> = held
-            .keys()
-            .filter(|d| pure(d) && parent_of(d).is_none_or(|p| !pure(p)))
-            // A folder Git tracks nothing in is output to ignore, below.
-            .filter(|d| held.get(*d).is_some_and(|h| h.tracked))
-            .filter(|d| !builds.iter().any(|b| under(d, b)))
-            .cloned()
-            .collect();
-        // Siblings taken together: folders alike but for one name, when
-        // every folder of that shape holds data or media alone.
-        let mut shapes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let folders = Folders::of(&self.files);
+        let builds = folders.builds();
+        let tops = folders.tops(&builds);
+        let mut units: Vec<Unit> =
+            builds.iter().map(|d| Unit::marked(d, "committed_build")).collect();
+        units.extend(folders.siblings(&tops));
         for d in &tops {
-            let names: Vec<&str> = d.trim_end_matches('/').split('/').collect();
-            for i in 0..names.len() {
-                let mut shape = names.clone();
-                shape[i] = "*";
-                shapes.entry(format!("{}/", shape.join("/"))).or_default().push(d.clone());
-            }
-        }
-        let mut shapes: Vec<(String, Vec<String>)> =
-            shapes.into_iter().filter(|(_, m)| m.len() > 1).collect();
-        shapes.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
-        for (shape, members) in shapes {
-            let every_one_pure = held.keys().filter(|d| matches_shape(d, &shape)).all(|d| pure(d));
-            if every_one_pure {
-                units.push(Unit {
-                    kind: kind_of(&members),
-                    line: if members.iter().all(|m| plain(m)) {
-                        Some(Fix {
-                            file: ATTRIBUTES.into(),
-                            line: format!("{shape}** linguist-generated=true"),
-                        })
-                    } else {
-                        None
-                    },
-                    path: shape,
-                    members,
-                });
-            }
-        }
-        for d in &tops {
-            units.push(Unit {
-                path: d.clone(),
-                kind: kind_of(std::slice::from_ref(d)),
-                line: marked_line(d),
-                members: vec![d.clone()],
-            });
+            units.push(Unit::marked(d, folders.kind_of(std::slice::from_ref(d))));
         }
 
         // Output nobody committed: a folder Git tracks nothing in.

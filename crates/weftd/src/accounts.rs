@@ -17,8 +17,7 @@ pub struct Kept {
 
 impl Kept {
     pub fn read(config: &Path) -> Self {
-        let text = std::fs::read_to_string(config.with_file_name("accounts.json"));
-        let all = text.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let all = crate::kept::json(&config.with_file_name("accounts.json")).unwrap_or_default();
         Kept { all, config: config.into() }
     }
 
@@ -29,7 +28,7 @@ impl Kept {
         if self.all != before {
             let text = serde_json::to_string_pretty(&self.all).unwrap_or_default();
             let file = self.config.with_file_name("accounts.json");
-            if let Err(e) = crate::state::write_atomic(&file, &text) {
+            if let Err(e) = crate::kept::write(&file, &text) {
                 eprintln!("weft: the accounts are not kept: {e}");
             }
         }

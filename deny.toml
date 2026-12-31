@@ -1,0 +1,28 @@
+# What `cargo deny check` holds this repository's packages to, in CI and here.
+
+[graph]
+all-features = false
+
+[advisories]
+# A hole, or a package taken back by its author, fails the check. One nobody
+# looks after fails only when it is named by a crate of ours: the rest come
+# with the desktop's toolkit, and go when it lets them go.
+yanked = "deny"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# What this repository's own licence, Apache-2.0, can be shipped with.
+allow = [
+    "0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-1-Clause", "BSD-2-Clause", "BSD-3-Clause",
+    "BSL-1.0", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Unlicense", "Zlib",
+]
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

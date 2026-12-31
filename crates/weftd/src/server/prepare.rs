@@ -68,7 +68,7 @@ pub(super) fn set_up(root: &Path, prepare: Option<(&Jobs, usize)>) -> Option<Nee
     job.now(0);
     std::thread::sleep(PAUSE);
     let done = prepared(root, &code, &job);
-    job.end(done.clone());
+    job.end(done);
     crate::ringframe::init_refusal(root).map(|code| Needs::refused(Some(&code)))
 }
 
@@ -105,6 +105,13 @@ fn prepared(root: &Path, code: &str, job: &Handle) -> Result<(), String> {
 
 const IGNORE: &str = ".gitignore";
 
+/// What is said when Git has no name and email to commit under: they are the
+/// person's to set, and Weft never writes who they are.
+pub(super) fn no_identity(said: &str) -> Option<&'static str> {
+    let unknown = said.contains("Please tell me who you are");
+    unknown.then(|| weft_core::words::word("why.git_identity"))
+}
+
 /// Git in `root`; its first line of complaint when it fails.
 fn git(root: &Path, args: &[&str]) -> Result<(), String> {
     let out = std::process::Command::new("git")
@@ -116,10 +123,8 @@ fn git(root: &Path, args: &[&str]) -> Result<(), String> {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    // A commit with no name and email to write it under is the person's to
-    // set: Weft never writes who they are.
-    if said.contains("Please tell me who you are") {
-        return Err(weft_core::words::word("why.git_identity").to_string());
+    if let Some(why) = no_identity(&said) {
+        return Err(why.to_string());
     }
     let line = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("git failed");
     Err(format!("git {}: {line}", args[0]))

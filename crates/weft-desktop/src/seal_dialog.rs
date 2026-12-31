@@ -7,7 +7,9 @@
 use std::path::Path;
 
 use weft_core::export::NoteOn;
-use weft_core::seal_questions::{Answering, Question, answer_tone, answer_words, decision_tone};
+use weft_core::seal_questions::{
+    Answering, Given, Question, answer_tone, answer_words, decision_tone,
+};
 use weft_core::words::{fill, word};
 
 use crate::action::{BarAct, Focus};
@@ -134,159 +136,62 @@ fn head(props: &SealProps, counted: String, done: u32, width: u32) -> Vec<Elemen
     ]
 }
 
+/// What the person has answered to the question shown.
+struct Answer<'a> {
+    /// Words of their own are typed: they are the answer, whatever was picked.
+    typed: bool,
+    /// What was picked is one of the question's readings.
+    reading: bool,
+    given: Option<&'a Given>,
+}
+
+impl<'a> Answer<'a> {
+    fn of(props: &SealProps, a: &'a Answering, q: &Question) -> Self {
+        let given = a.given[a.at].as_ref();
+        Answer {
+            typed: q.answers().contains(&"words") && !props.words.trim().is_empty(),
+            reading: q.is_reading(given),
+            given,
+        }
+    }
+
+    /// A reading or Not sure is the answer only while nothing is typed.
+    fn is(&self, answer: &str) -> bool {
+        !self.typed && !self.reading && self.given.is_some_and(|g| g.answer == answer)
+    }
+
+    fn is_reading(&self, reading: &str) -> bool {
+        let words = self.given.and_then(|g| g.words.as_deref());
+        !self.typed && self.reading && words == Some(reading)
+    }
+
+    /// The question has its answer: Next goes on.
+    fn ready(&self) -> bool {
+        self.typed || self.reading || self.given.is_some_and(|g| g.answer != "words")
+    }
+}
+
 /// The question shown: where it comes from, the behaviour, why, what it
 /// asks, and its answers; Back and Next.
 fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
     let n = a.questions.len() as u32;
     let done = QUESTION_WIDTH * (a.at as u32 + 1) / n.max(1);
-    let given = a.given[a.at].as_ref();
-    let typed = q.answers().contains(&"words") && !props.words.trim().is_empty();
-    let reading = q.is_reading(given);
-    // Typed words are the answer; a reading or Not sure only while nothing is typed.
-    let picked = |answer: &str| !typed && !reading && given.is_some_and(|g| g.answer == answer);
-    let ready = typed || reading || given.is_some_and(|g| g.answer != "words");
-
-    // A reading is a sentence: it wraps inside its row.
-    let readings = q.readings();
-    let reading_row = |(n, r): (usize, &String)| -> Element {
-        let (fill, _, _) = tone(answer_tone("words"));
-        let on = !typed && reading && given.and_then(|g| g.words.as_deref()) == Some(r.as_str());
-        div()
-            .layer(format!("answer reading {n}"))
-            .on_click(BarAct::SealReading(n))
-            .aria_selected(on)
-            .self_stretch()
-            .flex_row()
-            .items_center()
-            .gap(12)
-            .style("min-height", "48px")
-            .pad(12, 18)
-            .bg(if on { fill } else { palette::SURFACE })
-            .border(if on { fill } else { palette::LINE })
-            .font_size(14)
-            .font_weight(if on { 600 } else { 400 })
-            .color(if on { palette::CANVAS } else { palette::TEXT })
-            .child(dot(if on { palette::CANVAS } else { fill }, 10))
-            .child(div().flex_1().style("min-width", "0").text(r.clone()))
-            .children(on.then(|| span("✓")))
-    };
-
-    let answer = |answer: &str| -> Element {
-        let (fill, _, _) = tone(answer_tone(answer));
-        // Your own words…: an answer like the others, until picked opens its field.
-        if answer == "words" && !props.words_open {
-            return div()
-                .layer("answer words")
-                .on_click(BarAct::SealAnswer(answer.to_string()))
-                .aria_selected(false)
-                .self_stretch()
-                .flex_row()
-                .items_center()
-                .gap(12)
-                .h(48)
-                .pad(0, 18)
-                .bg(palette::SURFACE)
-                .border(palette::LINE)
-                .font_size(14)
-                .color(palette::TEXT)
-                .child(dot(fill, 10))
-                .child(span(answer_words(answer)));
-        }
-        if answer == "words" {
-            return div()
-                .layer("answer words")
-                .self_stretch()
-                .flex_row()
-                .items_center()
-                .gap(12)
-                .h(48)
-                .pad(0, 18)
-                .bg(palette::SURFACE)
-                .border(if typed { fill } else { palette::LINE })
-                .child(dot(fill, 10))
-                .child(
-                    input_el(Focus::SealWords)
-                        .flex_1()
-                        .font_size(14)
-                        .placeholder(answer_words("words"))
-                        .text(props.words.to_string()),
-                );
-        }
-        let on = picked(answer);
-        div()
-            .layer(format!("answer {answer}"))
-            .on_click(BarAct::SealAnswer(answer.to_string()))
-            .aria_selected(on)
-            .self_stretch()
-            .flex_row()
-            .items_center()
-            .gap(12)
-            .h(48)
-            .pad(0, 18)
-            .bg(if on { fill } else { palette::SURFACE })
-            .border(if on { fill } else { palette::LINE })
-            .font_size(14)
-            .font_weight(if on { 600 } else { 400 })
-            .color(if on { palette::CANVAS } else { palette::TEXT })
-            .child(dot(if on { palette::CANVAS } else { fill }, 10))
-            .child(span(answer_words(answer)))
-            .children(on.then(|| div().flex_1()))
-            .children(on.then(|| span("✓")))
-    };
-
-    let next = div()
-        .layer("btn Next")
-        .shrink_0()
-        .pad(7, 24)
-        .font_weight(600)
-        .font_size(13)
-        .style("line-height", "18px")
-        .color(palette::CANVAS)
-        .child(span(word("seal.q.next")));
-    let next = if ready {
-        next.on_click(BarAct::SealNext).bg(palette::BLUE).border(palette::BLUE_BORDER)
-    } else {
-        next.bg(NEXT_WAITS_BG).border(NEXT_WAITS_LINE)
-    };
-    let back = span(word("seal.q.back")).layer("btn Back").font_size(13).color(if a.at == 0 {
-        palette::DIM
-    } else {
-        palette::BLUE_BORDER
+    let answer = Answer::of(props, a, q);
+    let answers = q.answers().iter().map(|which| match *which {
+        "words" => own_words(props, answer.typed),
+        which => answer_row(which, answer.is(which)),
     });
-    let back = if a.at == 0 { back } else { back.on_click(BarAct::SealBack) };
-
-    let mut col = div().layer("seal question").w(QUESTION_WIDTH).flex_col().pad(56, 0);
-    col = col.children(head(props, a.counter(), done, QUESTION_WIDTH)).child(gap(48));
-    if let Some(line) = q.before_line() {
-        col = col
-            .child(div().layer("asked before").font_size(14).color(palette::DIM).text(line))
-            .child(gap(8));
-    }
-    col = col.child(
-        div()
-            .layer("behaviour")
-            .font_size(20)
-            .style("line-height", "29px")
-            .font_weight(600)
-            .color(palette::TEXT)
-            .text(q.behaviour.clone()),
-    );
-    // A decision asked again says which file changed; a question against a
-    // rule shows the rule; either in the place of why.
-    if let Some(rule) = q.rule() {
-        col = col.child(gap(12)).child(crate::ui::rule_block(&rule.0, &rule.1));
-    } else if let Some(changed) = q.changed_line() {
-        let files = q.asked_before.as_ref().map(|b| b.changed.clone()).unwrap_or_default();
-        let runs = crate::ui::mono_runs(&changed, &files, Some(palette::TEXT));
-        col = col
-            .child(gap(8))
-            .child(rich(changed, runs).layer("changed since").font_size(14).color(palette::MUTED));
-    } else if let Some(why) = q.why.as_deref().filter(|w| !w.is_empty()) {
-        col = col
-            .child(gap(8))
-            .child(div().layer("why").font_size(14).color(palette::MUTED).text(why.to_string()));
-    }
-    col.child(gap(32))
+    let readings = q.readings();
+    let readings = readings.iter().enumerate().map(|(n, r)| reading_row(n, r, &answer));
+    div()
+        .layer("seal question")
+        .w(QUESTION_WIDTH)
+        .flex_col()
+        .pad(56, 0)
+        .children(head(props, a.counter(), done, QUESTION_WIDTH))
+        .child(gap(48))
+        .children(asked_about(q))
+        .child(gap(32))
         .child(
             div()
                 .layer("question label")
@@ -302,20 +207,167 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
                 .self_stretch()
                 .flex_col()
                 .gap(8)
-                .children(readings.iter().enumerate().map(reading_row))
-                .children(q.answers().iter().map(|a| answer(a))),
+                .children(readings)
+                .children(answers),
         )
         .child(gap(40))
+        .child(question_acts(a.at == 0, answer.ready()))
+}
+
+/// What the question is about: how it was answered before, the behaviour, and
+/// why it is asked.
+fn asked_about(q: &Question) -> Vec<Element> {
+    let mut about = Vec::new();
+    if let Some(line) = q.before_line() {
+        about.push(div().layer("asked before").font_size(14).color(palette::DIM).text(line));
+        about.push(gap(8));
+    }
+    about.push(
+        div()
+            .layer("behaviour")
+            .font_size(20)
+            .style("line-height", "29px")
+            .font_weight(600)
+            .color(palette::TEXT)
+            .text(q.behaviour.clone()),
+    );
+    // A decision asked again says which file changed; a question against a
+    // rule shows the rule; either in the place of why.
+    if let Some(rule) = q.rule() {
+        about.extend([gap(12), crate::ui::rule_block(&rule.0, &rule.1)]);
+    } else if let Some(changed) = q.changed_line() {
+        let files = q.asked_before.as_ref().map(|b| b.changed.clone()).unwrap_or_default();
+        let runs = crate::ui::mono_runs(&changed, &files, Some(palette::TEXT));
+        let line = rich(changed, runs).layer("changed since");
+        about.extend([gap(8), line.font_size(14).color(palette::MUTED)]);
+    } else if let Some(why) = q.why.as_deref().filter(|w| !w.is_empty()) {
+        let line = div().layer("why").font_size(14).color(palette::MUTED).text(why.to_string());
+        about.extend([gap(8), line]);
+    }
+    about
+}
+
+/// The question's `n`th reading. It is a sentence: it wraps inside its row.
+fn reading_row(n: usize, r: &str, answer: &Answer) -> Element {
+    let (fill, _, _) = tone(answer_tone("words"));
+    let on = answer.is_reading(r);
+    div()
+        .layer(format!("answer reading {n}"))
+        .on_click(BarAct::SealReading(n))
+        .aria_selected(on)
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .style("min-height", "48px")
+        .pad(12, 18)
+        .bg(if on { fill } else { palette::SURFACE })
+        .border(if on { fill } else { palette::LINE })
+        .font_size(14)
+        .font_weight(if on { 600 } else { 400 })
+        .color(if on { palette::CANVAS } else { palette::TEXT })
+        .child(dot(if on { palette::CANVAS } else { fill }, 10))
+        .child(div().flex_1().style("min-width", "0").text(r.to_string()))
+        .children(on.then(|| span("✓")))
+}
+
+/// Your own words…: an answer like the others, until picked opens its field.
+fn own_words(props: &SealProps, typed: bool) -> Element {
+    let (fill, _, _) = tone(answer_tone("words"));
+    if !props.words_open {
+        return div()
+            .layer("answer words")
+            .on_click(BarAct::SealAnswer("words".to_string()))
+            .aria_selected(false)
+            .self_stretch()
+            .flex_row()
+            .items_center()
+            .gap(12)
+            .h(48)
+            .pad(0, 18)
+            .bg(palette::SURFACE)
+            .border(palette::LINE)
+            .font_size(14)
+            .color(palette::TEXT)
+            .child(dot(fill, 10))
+            .child(span(answer_words("words")));
+    }
+    div()
+        .layer("answer words")
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .h(48)
+        .pad(0, 18)
+        .bg(palette::SURFACE)
+        .border(if typed { fill } else { palette::LINE })
+        .child(dot(fill, 10))
         .child(
-            div()
-                .layer("seal question acts")
-                .self_stretch()
-                .flex_row()
-                .items_center()
-                .child(back)
-                .child(div().flex_1())
-                .child(next),
+            input_el(Focus::SealWords)
+                .flex_1()
+                .font_size(14)
+                .placeholder(answer_words("words"))
+                .text(props.words.to_string()),
         )
+}
+
+/// One of the question's fixed answers.
+fn answer_row(answer: &str, on: bool) -> Element {
+    let (fill, _, _) = tone(answer_tone(answer));
+    div()
+        .layer(format!("answer {answer}"))
+        .on_click(BarAct::SealAnswer(answer.to_string()))
+        .aria_selected(on)
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .h(48)
+        .pad(0, 18)
+        .bg(if on { fill } else { palette::SURFACE })
+        .border(if on { fill } else { palette::LINE })
+        .font_size(14)
+        .font_weight(if on { 600 } else { 400 })
+        .color(if on { palette::CANVAS } else { palette::TEXT })
+        .child(dot(if on { palette::CANVAS } else { fill }, 10))
+        .child(span(answer_words(answer)))
+        .children(on.then(|| div().flex_1()))
+        .children(on.then(|| span("✓")))
+}
+
+/// Back, not before the first question, and Next, once the question has its
+/// answer.
+fn question_acts(first: bool, ready: bool) -> Element {
+    let next = div()
+        .layer("btn Next")
+        .shrink_0()
+        .pad(7, 24)
+        .font_weight(600)
+        .font_size(13)
+        .style("line-height", "18px")
+        .color(palette::CANVAS)
+        .child(span(word("seal.q.next")));
+    let next = if ready {
+        next.on_click(BarAct::SealNext).bg(palette::BLUE).border(palette::BLUE_BORDER)
+    } else {
+        next.bg(NEXT_WAITS_BG).border(NEXT_WAITS_LINE)
+    };
+    let back = span(word("seal.q.back")).layer("btn Back").font_size(13).color(if first {
+        palette::DIM
+    } else {
+        palette::BLUE_BORDER
+    });
+    let back = if first { back } else { back.on_click(BarAct::SealBack) };
+
+    div()
+        .layer("seal question acts")
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .child(back)
+        .child(div().flex_1())
+        .child(next)
 }
 
 /// What an answer is shown as: its words, or the person's own in quotes.
@@ -328,95 +380,12 @@ fn said(answer: &str, words: Option<&str>) -> String {
 
 /// Every answer, each with Change; then the decision and its reason, and Seal.
 fn review(props: &SealProps, a: &Answering) -> Element {
-    let n = a.questions.len();
-    let rows = a.questions.iter().zip(&a.given).enumerate().map(|(i, (q, g))| {
-        let (answer, words) =
-            g.as_ref().map_or(("not_sure", None), |g| (g.answer.as_str(), g.words.as_deref()));
-        let (_, text, ground) = tone(answer_tone(answer));
-        // Words of any length wrap inside the answer's column, never over the question.
-        let pill = div()
-            .layer(format!("answer pill {i}"))
-            .flex_row()
-            .items_center()
-            .gap(6)
-            .pad(2, 10)
-            .style("min-width", "0")
-            .style("flex-shrink", "1")
-            .bg(ground)
-            .border(text)
-            .font_size(14)
-            .style("line-height", "20px")
-            .font_weight(600)
-            .color(text)
-            .child(dot(text, 8))
-            .child(
-                div().style("min-width", "0").style("flex-shrink", "1").text(said(answer, words)),
-            );
-        div()
-            .layer(format!("review {i}"))
-            .self_stretch()
-            .flex_row()
-            .items_start()
-            .gap(24)
-            .pad(12, 0)
-            .border_bottom(palette::LINE)
-            .child(
-                div()
-                    .layer(format!("review text {i}"))
-                    .flex_1()
-                    .flex_col()
-                    .style("min-width", "0px")
-                    .child(div().font_size(14).color(palette::TEXT).text(q.behaviour.clone()))
-                    .children(
-                        q.before_line().map(|l| div().font_size(14).color(palette::DIM).text(l)),
-                    ),
-            )
-            .child(
-                div()
-                    .w(if words.is_some() { 340 } else { 240 })
-                    .shrink_0()
-                    .flex_row()
-                    .justify_end()
-                    .items_start()
-                    .gap(12)
-                    .child(pill)
-                    .child(
-                        crate::ui::icon_only(
-                            format!("btn Change {i}"),
-                            Icon::Edit,
-                            word("seal.q.change"),
-                        )
-                        .on_click(BarAct::SealChange(i)),
-                    ),
-            )
-    });
-
+    let rows = a.questions.iter().zip(&a.given).enumerate();
+    let rows = rows.map(|(i, (q, g))| review_row(i, q, g.as_ref()));
     let (selected, reason) = props.picked;
     let label =
         |key: &str| div().w(72).shrink_0().font_size(14).color(palette::MUTED).text(word(key));
     let reasons = reason_chips(props.project, props.eval, selected, reason);
-    let records = fill("seal.q.records", &[("agent", props.of.agent())]);
-    let seal = div()
-        .layer("btn Seal")
-        .shrink_0()
-        .pad(7, 28)
-        .bg(palette::BLUE)
-        .border(palette::BLUE_BORDER)
-        .font_weight(600)
-        .font_size(13)
-        .style("line-height", "18px")
-        .color(palette::CANVAS)
-        .text(word("act.seal"));
-    // Seal is there only once every question has an answer.
-    let seal = a.may_seal().then(|| {
-        seal.on_click(BarAct::ConfirmSeal {
-            project: props.project.to_path_buf(),
-            eval: props.eval.to_string(),
-            disposition: selected.to_string(),
-            reason: reason.map(str::to_string),
-        })
-    });
-
     div()
         .layer("seal review")
         .w(REVIEW_WIDTH)
@@ -424,7 +393,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
         .pad(36, 0)
         .children(head(
             props,
-            fill("seal.q.all_answered", &[("n", &n.to_string())]),
+            fill("seal.q.all_answered", &[("n", &a.questions.len().to_string())]),
             REVIEW_WIDTH,
             REVIEW_WIDTH,
         ))
@@ -478,24 +447,108 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .child(note_tick(note))
         }))
         .child(gap(28))
+        .child(review_acts(props, a))
+}
+
+/// The `i`th question with its answer, which Change takes the person back to.
+fn review_row(i: usize, q: &Question, g: Option<&Given>) -> Element {
+    let (answer, words) = g.map_or(("not_sure", None), |g| (g.answer.as_str(), g.words.as_deref()));
+    let (_, text, ground) = tone(answer_tone(answer));
+    // Words of any length wrap inside the answer's column, never over the question.
+    let pill = div()
+        .layer(format!("answer pill {i}"))
+        .flex_row()
+        .items_center()
+        .gap(6)
+        .pad(2, 10)
+        .style("min-width", "0")
+        .style("flex-shrink", "1")
+        .bg(ground)
+        .border(text)
+        .font_size(14)
+        .style("line-height", "20px")
+        .font_weight(600)
+        .color(text)
+        .child(dot(text, 8))
+        .child(div().style("min-width", "0").style("flex-shrink", "1").text(said(answer, words)));
+    div()
+        .layer(format!("review {i}"))
+        .self_stretch()
+        .flex_row()
+        .items_start()
+        .gap(24)
+        .pad(12, 0)
+        .border_bottom(palette::LINE)
         .child(
             div()
-                .layer("seal acts")
-                .self_stretch()
-                .flex_row()
-                .items_center()
-                .gap(16)
-                .child(
-                    span(word("seal.q.back"))
-                        .layer("btn Back")
-                        .on_click(BarAct::SealBack)
-                        .font_size(13)
-                        .color(palette::BLUE_BORDER),
-                )
-                .child(div().flex_1())
-                .child(span(records).font_size(14).color(palette::DIM))
-                .children(seal),
+                .layer(format!("review text {i}"))
+                .flex_1()
+                .flex_col()
+                .style("min-width", "0px")
+                .child(div().font_size(14).color(palette::TEXT).text(q.behaviour.clone()))
+                .children(q.before_line().map(|l| div().font_size(14).color(palette::DIM).text(l))),
         )
+        .child(
+            div()
+                .w(if words.is_some() { 340 } else { 240 })
+                .shrink_0()
+                .flex_row()
+                .justify_end()
+                .items_start()
+                .gap(12)
+                .child(pill)
+                .child(
+                    crate::ui::icon_only(
+                        format!("btn Change {i}"),
+                        Icon::Edit,
+                        word("seal.q.change"),
+                    )
+                    .on_click(BarAct::SealChange(i)),
+                ),
+        )
+}
+
+/// Back, what the Seal records, and Seal.
+fn review_acts(props: &SealProps, a: &Answering) -> Element {
+    let (selected, reason) = props.picked;
+    let records = fill("seal.q.records", &[("agent", props.of.agent())]);
+    let seal = div()
+        .layer("btn Seal")
+        .shrink_0()
+        .pad(7, 28)
+        .bg(palette::BLUE)
+        .border(palette::BLUE_BORDER)
+        .font_weight(600)
+        .font_size(13)
+        .style("line-height", "18px")
+        .color(palette::CANVAS)
+        .text(word("act.seal"));
+    // Seal is there only once every question has an answer.
+    let seal = a.may_seal().then(|| {
+        seal.on_click(BarAct::ConfirmSeal {
+            project: props.project.to_path_buf(),
+            eval: props.eval.to_string(),
+            disposition: selected.to_string(),
+            reason: reason.map(str::to_string),
+        })
+    });
+
+    div()
+        .layer("seal acts")
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(16)
+        .child(
+            span(word("seal.q.back"))
+                .layer("btn Back")
+                .on_click(BarAct::SealBack)
+                .font_size(13)
+                .color(palette::BLUE_BORDER),
+        )
+        .child(div().flex_1())
+        .child(span(records).font_size(14).color(palette::DIM))
+        .children(seal)
 }
 
 /// A word as a choice starts it, as the web app's: `accepted` → `Accepted`.

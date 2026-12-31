@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
-pub struct Seen {
+pub(crate) struct Seen {
     pub method: String,
     pub path: String,
     pub headers: HashMap<String, String>,
@@ -18,21 +18,21 @@ pub struct Seen {
 }
 
 impl Seen {
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 }
 
 type Routes = Arc<Mutex<HashMap<String, Vec<(u16, Vec<u8>)>>>>;
 
-pub struct Fake {
+pub(crate) struct Fake {
     pub url: String,
     pub seen: Arc<Mutex<Vec<Seen>>>,
     routes: Routes,
 }
 
 impl Fake {
-    pub fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
@@ -90,17 +90,17 @@ impl Fake {
     }
 
     /// Answer `method path` with these, in turn; the last repeats.
-    pub fn route(&self, method: &str, path: &str, answers: &[(u16, &str)]) {
+    pub(crate) fn route(&self, method: &str, path: &str, answers: &[(u16, &str)]) {
         let list = answers.iter().map(|(s, a)| (*s, a.as_bytes().to_vec())).collect();
         self.routes.lock().unwrap().insert(format!("{method} {path}"), list);
     }
 
     /// Answer `method path` with these bytes, always.
-    pub fn route_bytes(&self, method: &str, path: &str, status: u16, body: Vec<u8>) {
+    pub(crate) fn route_bytes(&self, method: &str, path: &str, status: u16, body: Vec<u8>) {
         self.routes.lock().unwrap().insert(format!("{method} {path}"), vec![(status, body)]);
     }
 
-    pub fn requests(&self, method: &str, path: &str) -> Vec<Seen> {
+    pub(crate) fn requests(&self, method: &str, path: &str) -> Vec<Seen> {
         self.seen
             .lock()
             .unwrap()
@@ -127,23 +127,23 @@ use tungstenite::client::IntoClientRequest;
 use weft_proto::{Call, Event, Line, Lines, PROTOCOL};
 
 /// Fab7's key, in a test.
-pub fn fab7() -> SigningKey {
+pub(crate) fn fab7() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
 }
 
 /// An assertion as the account service signs it.
-pub fn assertion(key: &SigningKey, fields: Value) -> String {
+pub(crate) fn assertion(key: &SigningKey, fields: Value) -> String {
     let payload = Base64UrlUnpadded::encode_string(fields.to_string().as_bytes());
     let signature = key.sign(payload.as_bytes());
     format!("{payload}.{}", Base64UrlUnpadded::encode_string(&signature.to_bytes()))
 }
 
-pub fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
 }
 
 /// A good assertion for this harness's machine and owner.
-pub fn good(device: &str) -> String {
+pub(crate) fn good(device: &str) -> String {
     assertion(
         &fab7(),
         json!({"iss": "fab7", "sub": 42, "login": "octo", "machine": "m_1", "device": device,
@@ -151,7 +151,7 @@ pub fn good(device: &str) -> String {
     )
 }
 
-pub struct Harness {
+pub(crate) struct Harness {
     pub dir: PathBuf,
     pub socket: PathBuf,
     pub port: u16,
@@ -165,7 +165,7 @@ pub struct Harness {
 /// Each connection weft remote has on the daemon, toward weft remote, and
 /// the calls the daemon is not to hear, each with what it seems to answer.
 #[derive(Clone, Default)]
-pub struct Said {
+pub(crate) struct Said {
     toward: Arc<Mutex<Vec<Arc<Mutex<UnixStream>>>>>,
     instead: Arc<Mutex<HashMap<String, Refused>>>,
 }
@@ -176,10 +176,10 @@ type Refused = (Vec<Event>, String, String);
 impl Said {
     /// A job's call that stands for the call a refusal answers: the proxy
     /// puts that call's id in its place.
-    pub const THIS_CALL: u64 = u64::MAX;
+    pub(crate) const THIS_CALL: u64 = u64::MAX;
 
     /// An event, to each of weft remote's clients, as if the daemon sent it.
-    pub fn event(&self, event: Event) {
+    pub(crate) fn event(&self, event: Event) {
         let line = Line::Event(event).encode();
         for toward in self.toward.lock().unwrap().iter() {
             let _ = toward.lock().unwrap().write_all(&line);
@@ -188,7 +188,7 @@ impl Said {
 
     /// The next call of `method` never reaches the daemon: these events and
     /// then its refusal come back instead, as if the daemon said them.
-    pub fn refuse(&self, method: &str, before: Vec<Event>, code: &str, message: &str) {
+    pub(crate) fn refuse(&self, method: &str, before: Vec<Event>, code: &str, message: &str) {
         let refused = (before, code.to_string(), message.to_string());
         self.instead.lock().unwrap().insert(method.to_string(), refused);
     }
@@ -253,7 +253,7 @@ fn proxy(daemon: PathBuf) -> (PathBuf, Said) {
     (front, said)
 }
 
-pub struct App {
+pub(crate) struct App {
     out: UnixStream,
     lines: Lines<UnixStream>,
     next: u64,
@@ -269,7 +269,7 @@ impl App {
         t
     }
 
-    pub fn call(&mut self, call: Call) {
+    pub(crate) fn call(&mut self, call: Call) {
         use std::io::Write;
         let id = self.next;
         self.next += 1;
@@ -278,7 +278,7 @@ impl App {
 
     /// Send a call and wait for its result, skipping everything else.
     #[allow(dead_code)]
-    pub fn ask(&mut self, call: Call) -> Value {
+    pub(crate) fn ask(&mut self, call: Call) -> Value {
         let id = self.next;
         self.call(call);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -296,12 +296,12 @@ impl App {
     }
 
     /// An act for weft remote, as the app sends it.
-    pub fn act(&mut self, act: Value) {
+    pub(crate) fn act(&mut self, act: Value) {
         self.call(Call::Remote { act });
     }
 
     /// Views until one is picked, keeping each as `view`.
-    pub fn wait_view(&mut self, mut pick: impl FnMut(&Value) -> bool) -> Value {
+    pub(crate) fn wait_view(&mut self, mut pick: impl FnMut(&Value) -> bool) -> Value {
         // A new address reaches the service once its name servers answer it, here at once.
         let deadline = Instant::now() + Duration::from_secs(10);
         self.out.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
@@ -317,7 +317,7 @@ impl App {
     }
 
     /// Every view that arrives within `within`.
-    pub fn views(&mut self, within: Duration) -> Vec<Value> {
+    pub(crate) fn views(&mut self, within: Duration) -> Vec<Value> {
         let deadline = Instant::now() + within;
         let mut out = Vec::new();
         self.out.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
@@ -330,35 +330,34 @@ impl App {
     }
 }
 
-/// A fake cloudflared: says where it was pointed, prints an address, waits.
 /// The tunnel adapter, as fab7 ships Cloudflare Tunnel's.
-pub const ADAPTER: &str = "kind = \"tunnel\"\ntitle = \"Cloudflare Tunnel\"\nprogram = \"cloudflared\"\nrun = [\"tunnel\", \"--no-autoupdate\", \"--url\", \"http://127.0.0.1:{port}\"]\naddress = \".trycloudflare.com\"\nnote = \"traffic is decrypted at Cloudflare's edge\"\nguide = \"https://guides.example/cloudflared.md\"\n";
+pub(crate) const ADAPTER: &str = "kind = \"tunnel\"\ntitle = \"Cloudflare Tunnel\"\nprogram = \"cloudflared\"\nrun = [\"tunnel\", \"--no-autoupdate\", \"--url\", \"http://127.0.0.1:{port}\"]\naddress = \".trycloudflare.com\"\nnote = \"traffic is decrypted at Cloudflare's edge\"\nguide = \"https://guides.example/cloudflared.md\"\n";
 
 /// Where the test adapter's guide is.
-pub const GUIDE: &str = "https://guides.example/cloudflared.md";
+pub(crate) const GUIDE: &str = "https://guides.example/cloudflared.md";
 
-pub const CLOUDFLARED: &str = "#!/bin/sh\necho \"$*\" > \"$0.args\"\necho '|  https://test-tunnel.trycloudflare.com  |' >&2\nexec sleep 600\n";
+pub(crate) const CLOUDFLARED: &str = "#!/bin/sh\necho \"$*\" > \"$0.args\"\necho '|  https://test-tunnel.trycloudflare.com  |' >&2\nexec sleep 600\n";
 
 impl Harness {
     /// A daemon, and weft remote beside it, joined to the account as
     /// machine `m_1` of GitHub user 42 (octo).
-    pub fn start(name: &str) -> Self {
+    pub(crate) fn start(name: &str) -> Self {
         Self::with(name, |_| {})
     }
 
     /// The same, after `prepare` has had the Weft folder.
-    pub fn with(name: &str, prepare: impl FnOnce(&Path)) -> Self {
+    pub(crate) fn with(name: &str, prepare: impl FnOnce(&Path)) -> Self {
         Self::until(name, prepare, "on")
     }
 
     /// The same, until the view's state is `state`.
-    pub fn until(name: &str, prepare: impl FnOnce(&Path), state: &str) -> Self {
+    pub(crate) fn until(name: &str, prepare: impl FnOnce(&Path), state: &str) -> Self {
         Self::until_at(name, prepare, state, "http://127.0.0.1:9", "http://127.0.0.1:9")
     }
 
     /// The same, with Fab7's account service and GitHub's sign-in at
     /// `service` and `login`.
-    pub fn until_at(
+    pub(crate) fn until_at(
         name: &str,
         prepare: impl FnOnce(&Path),
         state: &str,
@@ -371,7 +370,7 @@ impl Harness {
     /// A daemon and weft remote, as [`Harness::start`], with weft remote
     /// reaching the daemon through a socket a test can add events to.
     /// The agent of [`Harness::session`] is set up in it.
-    pub fn proxied(name: &str) -> Self {
+    pub(crate) fn proxied(name: &str) -> Self {
         let none = "http://127.0.0.1:9";
         Self::build(name, with_agent, "on", (none, none), true)
     }
@@ -451,12 +450,12 @@ impl Harness {
         Harness { dir, socket, port, app, said }
     }
 
-    pub fn device(&self) -> Device {
+    pub(crate) fn device(&self) -> Device {
         Device::connect(self.port)
     }
 
     /// A device the person allowed, said hello and was welcomed.
-    pub fn allowed(&mut self, id: &str) -> (Device, Value) {
+    pub(crate) fn allowed(&mut self, id: &str) -> (Device, Value) {
         let mut d = self.device();
         d.send(
             json!({"type": "pair", "v": weft_remote::run::VERSION, "device": id, "name": "iPhone", "assertion": good(id)}),
@@ -478,7 +477,7 @@ impl Harness {
     }
 
     /// A device allowed before, connecting again: welcomed.
-    pub fn again(&self, id: &str, token: &str) -> (Device, Value) {
+    pub(crate) fn again(&self, id: &str, token: &str) -> (Device, Value) {
         let mut d = self.device();
         d.send(
             json!({"type": "hello", "v": weft_remote::run::VERSION, "device": id, "token": token}),
@@ -499,7 +498,7 @@ impl Drop for Harness {
     }
 }
 
-pub struct Device {
+pub(crate) struct Device {
     pub ws: WebSocket<TcpStream>,
     /// The agents its welcome listed, until `agents` has taken them: an
     /// agent that started before the welcome sends no `agents` after it.
@@ -509,7 +508,7 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn connect(port: u16) -> Self {
+    pub(crate) fn connect(port: u16) -> Self {
         let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
         request.headers_mut().insert("origin", weft_remote::socket::ORIGIN.parse().unwrap());
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -518,13 +517,17 @@ impl Device {
         Device { ws, welcomed: None, token: String::new() }
     }
 
-    pub fn send(&mut self, message: Value) {
-        self.ws.send(tungstenite::Message::text(message.to_string())).unwrap();
+    pub(crate) fn send(&mut self, message: Value) {
+        self.send_text(message.to_string());
+    }
+
+    pub(crate) fn send_text(&mut self, text: String) {
+        self.ws.send(tungstenite::Message::text(text)).unwrap();
     }
 
     /// The next message, or panic within five seconds. A read a signal
     /// interrupted is read again: something in this process may catch one.
-    pub fn next(&mut self) -> Value {
+    pub(crate) fn next(&mut self) -> Value {
         loop {
             match self.ws.read() {
                 Ok(tungstenite::Message::Text(t)) => {
@@ -537,7 +540,7 @@ impl Device {
     }
 
     /// The next message of this type, skipping others.
-    pub fn next_of(&mut self, kind: &str) -> Value {
+    pub(crate) fn next_of(&mut self, kind: &str) -> Value {
         loop {
             let m = self.next();
             if m["type"] == kind {
@@ -547,7 +550,7 @@ impl Device {
     }
 
     /// Whether the socket is closed (after any messages still on their way).
-    pub fn closed_within(&mut self, within: Duration) -> bool {
+    pub(crate) fn closed_within(&mut self, within: Duration) -> bool {
         self.ws.get_mut().set_read_timeout(Some(within)).unwrap();
         let deadline = Instant::now() + within;
         loop {
@@ -582,7 +585,7 @@ done
 
 /// The harness file of that agent in this Weft folder, `app`, asking trust
 /// for no folder.
-pub fn with_agent(dir: &Path) {
+pub(crate) fn with_agent(dir: &Path) {
     let home = dir.join("app-home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(dir.join("harnesses")).unwrap();
@@ -605,7 +608,7 @@ pub fn with_agent(dir: &Path) {
 
 /// A client that opened a project and started an agent in it: its client,
 /// and the project's folder.
-pub struct Shell {
+pub(crate) struct Shell {
     pub app: App,
     pub project: PathBuf,
 }
@@ -613,7 +616,7 @@ pub struct Shell {
 impl Harness {
     /// A project with an agent in it that has no terminal: a script that
     /// speaks its app's protocol. The harness was made [`with_agent`].
-    pub fn session(&self, name: &str) -> Shell {
+    pub(crate) fn session(&self, name: &str) -> Shell {
         let project = self.dir.join(name);
         std::fs::create_dir_all(&project).unwrap();
         let mut app = App::connect(&self.socket);
@@ -632,7 +635,7 @@ impl Harness {
 
 impl Device {
     /// The agents list once it holds `n` rows.
-    pub fn agents(&mut self, n: usize) -> Vec<Value> {
+    pub(crate) fn agents(&mut self, n: usize) -> Vec<Value> {
         if let Some(a) = self.welcomed.take().filter(|a| a.len() == n) {
             return a;
         }
@@ -645,7 +648,7 @@ impl Device {
     }
 
     /// The answer to `req`: `ok` or `error`, skipping everything else.
-    pub fn answer(&mut self, req: i64) -> Value {
+    pub(crate) fn answer(&mut self, req: i64) -> Value {
         loop {
             let m = self.next();
             if (m["type"] == "ok" || m["type"] == "error") && m["req"] == req {
