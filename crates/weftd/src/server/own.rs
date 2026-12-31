@@ -3,23 +3,31 @@
 //! the harness's own messages tell each tool call; in a terminal only its
 //! hooks do, as each ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
-use weft_core::conversation::Item;
+use serde_json::{Value, json};
+use weft_core::conversation::{Conversation, Item};
 use weft_core::own::{Unit, Words};
 use weft_core::session::Woken;
 use weft_core::signal::Sent;
+use weft_core::spoken::Spoken;
 use weft_core::steps::Said;
 
+use super::agents::Reading;
 use super::headless::new_id;
-use super::{Answer, Session};
+use super::{Answer, Session, Wake};
 use crate::agent::{Event, Past};
 use crate::harness::{Harness, OnThisMachine};
 use crate::review::Transcripts;
 use crate::turns::now_millis;
 use crate::units::{Units, Watch};
+
+/// Whether its transcript has the agent's thinking among its words, which only
+/// its messages tell apart.
+fn mixes(h: &Harness) -> bool {
+    h.headless.replay.as_ref().is_some_and(|r| r.read.thinking.is_some())
+}
 
 /// The unit of each session Weft has seen, and what each agent here is at.
 pub(super) struct Own {
@@ -34,6 +42,11 @@ pub(super) struct Own {
     stepped: HashMap<(String, String), Vec<Said>>,
     /// What began each turn that nobody prompted, by its session.
     woken: HashMap<(String, String), Vec<Woken>>,
+    /// What the agents of the sessions that ran or were read here replied and
+    /// thought, where their transcripts do not tell those apart.
+    spoken: HashMap<(String, String), Spoken>,
+    /// Those whose harness did not say more, until they are read anew.
+    untold: HashSet<(String, String)>,
 }
 
 #[derive(Default)]
@@ -95,7 +108,16 @@ impl Own {
                 woken.entry(session.clone()).or_default().extend(unit.woken.iter().cloned());
             }
         }
-        Own { watch: Watch::over(units), sessions, items, at: HashMap::new(), stepped, woken }
+        Own {
+            watch: Watch::over(units),
+            sessions,
+            items,
+            at: HashMap::new(),
+            stepped,
+            woken,
+            spoken: HashMap::new(),
+            untold: HashSet::new(),
+        }
     }
 
     /// The harness sessions a session of Weft's has had.
@@ -171,6 +193,11 @@ impl Reads {
     }
 
     fn told(&self, of: &(String, String), folder: &Path) -> Option<Vec<Item>> {
+        self.said(of, folder).map(|(read, said)| read.read_entries(&said))
+    }
+
+    /// The messages of a session's past, and how they read. It waits.
+    fn said(&self, of: &(String, String), folder: &Path) -> Option<(&Conversation, Vec<Value>)> {
         let (harness, session) = of;
         let h = self.harnesses.find(harness)?;
         let read = &h.headless.replay.as_ref()?.read;
@@ -182,7 +209,7 @@ impl Reads {
                 crate::agent::past(h, session, folder, &mark, &self.agents)
             }
         };
-        Some(read.read_entries(&said?))
+        Some((read, said?))
     }
 }
 
@@ -340,6 +367,13 @@ impl Session {
 
     /// What an agent with no terminal does.
     pub(super) fn own_did(&mut self, at: usize, pane: u32, event: &Event) {
+        self.own_spoke(at, pane, event);
+        if *event == Event::Ready
+            && let Some((harness, Some(session), _)) =
+                self.projects[at].roster.agents.iter().find(|a| a.pane == pane).map(|a| a.who())
+        {
+            self.own.untold.remove(&(harness, session));
+        }
         let now = now();
         let turn = match event {
             Event::Ended(_) | Event::Gone(_) => {
@@ -348,7 +382,7 @@ impl Session {
             Event::Session(id) => return self.session_is(at, pane, id),
             Event::Words { child: None, .. }
             | Event::Tool { child: None, .. }
-            | Event::Thinking { child: None } => self.turn_begins(at, pane),
+            | Event::Thinking { child: None, .. } => self.turn_begins(at, pane),
             Event::Tool { .. } | Event::ToolEnded { .. } | Event::Asks(_) => {
                 self.at_work_for(at, pane)
             }
@@ -376,6 +410,72 @@ impl Session {
             Event::Asks(_) => self.own.watch.tell(move |units| units.asks(&turn)),
             _ => {}
         }
+    }
+
+    /// Keeps its words and its thinking apart, where its transcript does not.
+    fn own_spoke(&mut self, at: usize, pane: u32, event: &Event) {
+        if !matches!(
+            event,
+            Event::Words { child: None, .. }
+                | Event::Thinking { child: None, .. }
+                | Event::Tool { child: None, .. }
+                | Event::Ended(_)
+        ) {
+            return;
+        }
+        let p = &self.projects[at];
+        let Some(a) = p.roster.agents.iter().find(|a| a.pane == pane) else { return };
+        let (harness, Some(session), _) = a.who() else { return };
+        if !p.known.harnesses.find(&harness).is_some_and(mixes) {
+            return;
+        }
+        let spoken = self.own.spoken.entry((harness, session)).or_default();
+        match event {
+            Event::Words { text, .. } => spoken.said(text),
+            Event::Thinking { text, .. } => spoken.thought(text),
+            _ => spoken.whole(),
+        }
+    }
+
+    /// Takes the thinking out of what was read of a session's transcript, and
+    /// says whether its harness is to be asked which words those are.
+    pub(super) fn plain(&self, h: &Harness, session: &str, items: &mut Vec<Item>) -> bool {
+        if !mixes(h) {
+            return false;
+        }
+        let of = (h.name.clone(), session.to_string());
+        let known = match self.own.spoken.get(&of) {
+            Some(spoken) => spoken.tells(items),
+            None => Spoken::default().tells(items),
+        };
+        !known && !self.own.untold.contains(&of)
+    }
+
+    /// Asks a session's harness for its past, off the run loop: it answers
+    /// `to` once the session's words and thinking are known apart.
+    pub(super) fn ask_spoken(&self, at: usize, of: (String, String), to: Reading) {
+        let (reads, tx) = (self.reads(at), self.tx.clone());
+        std::thread::spawn(move || {
+            let mut spoken = Spoken::default();
+            let told = reads.said(&of, &reads.project).map(|(read, said)| {
+                read.spoken(&said, &mut spoken);
+                spoken
+            });
+            let _ = tx.send(Wake::Spoken { project: at, of, told, to });
+        });
+    }
+
+    pub(super) fn spoken_told(&mut self, of: (String, String), told: Option<Spoken>) {
+        self.own.untold.insert(of.clone());
+        if let Some(told) = told {
+            self.own.spoken.entry(of).or_default().with(told);
+        }
+    }
+
+    /// Read from its newest page again: what its harness did not tell may be
+    /// asked for once more.
+    pub(super) fn read_anew(&mut self, of: &(String, String)) {
+        self.own.untold.remove(of);
     }
 
     /// The person answered what it asked.

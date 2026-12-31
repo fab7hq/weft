@@ -2477,7 +2477,7 @@ impl Session {
         }
     }
 
-    fn in_terminal(&self, at: usize, pane: Option<u32>) -> bool {
+    pub(super) fn in_terminal(&self, at: usize, pane: Option<u32>) -> bool {
         let mut agents = self.projects[at].roster.agents.iter();
         agents.any(|a| Some(a.pane) == pane && a.terminal().is_some())
     }
@@ -2490,7 +2490,7 @@ impl Session {
         if !self.in_terminal(at, Some(lead)) {
             return;
         }
-        let Answer::Ok(read) = self.conversation(at, lead, None, None) else { return };
+        let Answer::Ok(read) = self.conversation(at, lead, None, None).0 else { return };
         let items = read["conversation"]["items"].as_array();
         let theirs = items.into_iter().flatten().filter(|i| i["kind"] == "person");
         let theirs: Vec<&str> = theirs.filter_map(|i| i["text"].as_str()).map(str::trim).collect();

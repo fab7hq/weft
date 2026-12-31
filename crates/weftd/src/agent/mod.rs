@@ -56,12 +56,15 @@ pub enum Event {
     Session(String),
     /// The harness says that this prompt arrived.
     Arrived(String),
+    /// The harness did not take this prompt, and will not.
+    NotTaken(String),
     Words {
         text: String,
         child: Option<String>,
     },
     /// The model reasons, as far as the harness tells of it.
     Thinking {
+        text: String,
         child: Option<String>,
     },
     Tool {
@@ -79,6 +82,8 @@ pub enum Event {
         child: Option<String>,
     },
     Asks(Ask),
+    /// A turn is over, and one for a prompt that arrived meanwhile comes next.
+    Next,
     /// The agent is at rest, every prompt it took answered; or one failed.
     Ended(End),
     /// Whether the goal it was given goes on past its turn's end.
@@ -274,6 +279,16 @@ pub trait Protocol: Send {
     /// Stop one thing that runs beside the turn, by the id it was told with;
     /// nothing where the harness has no way to.
     fn stop(&mut self, id: &str) -> Vec<Value>;
+    /// Each command that runs, by its id, where the harness has no call to stop
+    /// one alone.
+    fn runs(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// The harness's hook says that no turn runs. What that ends, where the
+    /// harness does not say itself that a turn it began is over.
+    fn rests(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
     /// What each command left running printed last. It is looked at now and
     /// then: one that prints much would tell of every line.
     fn printed(&self) -> Vec<(String, Print)> {
@@ -331,11 +346,12 @@ impl Mode {
 /// What a typed command that starts no turn came to. `rests` when no turn
 /// runs beside it: none will end, so this says it.
 fn command_done(prompt: String, refused: Option<String>, rests: bool) -> Vec<Event> {
-    let (told, end) = match refused {
-        Some(why) => (Event::Refused(why.clone()), End::Failed(why)),
-        None => (Event::Arrived(prompt), End::Done),
+    let (mut events, end) = match refused {
+        Some(why) => (vec![Event::NotTaken(prompt), Event::Refused(why.clone())], End::Failed(why)),
+        None => (vec![Event::Arrived(prompt)], End::Done),
     };
-    std::iter::once(told).chain(rests.then_some(Event::Ended(end))).collect()
+    events.extend(rests.then_some(Event::Ended(end)));
+    events
 }
 
 /// How Weft names itself to a harness.

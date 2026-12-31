@@ -365,10 +365,16 @@ impl StreamJson {
     }
 
     /// A result names the prompts it answers: several when they came during
-    /// one turn.
-    fn ended(&mut self, message: &Value) -> Option<Event> {
+    /// one turn. That of a turn it began itself says what began it, and
+    /// answers none: a prompt that came during it has its own turn next.
+    fn ended(&mut self, message: &Value) -> Event {
         match message["user_message_uuids"].as_array() {
             Some(answered) => self.prompts.retain(|p| !answered.iter().any(|a| a == p)),
+            None if message["origin"].is_object() => {
+                if !self.prompts.is_empty() {
+                    return Event::Next;
+                }
+            }
             None => self.prompts.clear(),
         }
         let how = message["terminal_reason"].as_str().unwrap_or_default();
@@ -377,10 +383,10 @@ impl StreamJson {
         if !cancelled && (message["is_error"] == true || how == "api_error") {
             let said = message["result"].as_str().map(str::to_string);
             let why = said.unwrap_or_else(|| text(&message["errors"][0]));
-            return Some(Event::Ended(End::Failed(why)));
+            return Event::Ended(End::Failed(why));
         }
         let end = if cancelled { End::Cancelled } else { End::Done };
-        self.prompts.is_empty().then_some(Event::Ended(end))
+        if self.prompts.is_empty() { Event::Ended(end) } else { Event::Next }
     }
 }
 
@@ -480,13 +486,13 @@ impl Protocol for StreamJson {
                 } else if event["delta"]["type"] == "thinking_delta"
                     || event["content_block"]["type"] == "thinking"
                 {
-                    events.push(Event::Thinking { child });
+                    events.push(Event::Thinking { text: text(&event["delta"]["thinking"]), child });
                 }
             }
             "result" => {
                 self.calls.clear();
                 events.extend(self.holds(message));
-                events.extend(self.ended(message));
+                events.push(self.ended(message));
             }
             "system" => match message["subtype"].as_str().unwrap_or_default() {
                 "background_tasks_changed" => events.extend(self.left_running(&message["tasks"])),

@@ -308,6 +308,14 @@ enum Wake {
         item: String,
         files: Option<usize>,
     },
+    /// What a session's harness says are its agent's replies and thinking,
+    /// or nothing; and the read that waits for it.
+    Spoken {
+        project: usize,
+        of: (String, String),
+        told: Option<weft_core::spoken::Spoken>,
+        to: agents::Reading,
+    },
     /// About what each agent app offers to run on.
     Models(models::Did),
     /// Time to look at the ledgers again.
@@ -889,6 +897,12 @@ impl Session {
                     if !self.projects[project].closed {
                         self.item_files_counted(project, item, files);
                     }
+                }
+                Wake::Spoken { project, of, told, to } => {
+                    self.spoken_told(of, told);
+                    let call = to.call;
+                    let answer = self.conversation_read(project, to, false);
+                    self.answer(call, answer);
                 }
                 Wake::Tick => {
                     self.follow_the_record();
@@ -1970,10 +1984,9 @@ impl Session {
                 }
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 if what == "conversation" {
-                    return Ok(match pane {
-                        Some(pane) => self.conversation(at, pane, before, after),
-                        None => self.session_conversation(at, &unit, before, after),
-                    });
+                    let call = (client, call_id);
+                    let of = agents::Reading { call, pane, unit, before, after };
+                    return Ok(self.conversation_read(at, of, true));
                 }
                 if what == "child" {
                     let Some(pane) = pane else { return Ok(Answer::no_project()) };

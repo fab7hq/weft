@@ -152,6 +152,24 @@ fn what_an_agent_left_running_keeps_its_terminal_closed_and_is_named() {
     assert_eq!(button.aria_label.as_deref(), Some("Terminal"));
 }
 
+/// The same the other way: going back ends the terminal, and all in it.
+#[test]
+fn what_runs_in_an_agents_terminal_keeps_it_open_and_is_named() {
+    let test = json!({"id": "t1", "kind": "command", "name": "cargo test", "since": 1});
+    let mut state = json!({"runs": "terminal", "running": [test]});
+    let (_tmp, mut app, mut wire) = talking(with(state.clone()));
+    let button = app.render().find_layer("terminal button").unwrap().clone();
+    let said = button.aria_label.as_deref();
+    assert_eq!(said, Some("cargo test still runs. Going back would end it."));
+    app.dispatch(button.action.unwrap());
+    assert_eq!(asked(&mut wire), vec![]);
+    state["running"] = json!([]);
+    told(&mut app, &mut wire, with(state));
+    let button = app.render().find_layer("terminal button").unwrap().clone();
+    app.dispatch(button.action.unwrap());
+    assert_eq!(asked(&mut wire), vec![SessionVerb::Back]);
+}
+
 #[test]
 fn the_side_pane_shows_what_runs_and_stops_one_thing_alone() {
     let running = json!([

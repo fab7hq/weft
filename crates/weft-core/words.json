@@ -164,6 +164,8 @@
   "desktop.settings.thorough": "Thorough",
   "desktop.settings.where_eval_runs": "The agent’s own app",
   "desktop.terminal.all": "{still}. The terminal would end them.",
+  "desktop.terminal.back_all": "{still}. Going back would end them.",
+  "desktop.terminal.back_one": "{still}. Going back would end it.",
   "desktop.terminal.one": "{still}. The terminal would end it.",
   "desktop.this_machine": "this machine",
   "desktop.updates.all": "Update all",

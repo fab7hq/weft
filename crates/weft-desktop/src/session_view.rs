@@ -1130,14 +1130,20 @@ pub fn still(s: &Session, zone: i64) -> Option<(String, bool)> {
     s.still(|at| crate::tree_view::clock(at, zone))
 }
 
-/// Why its terminal does not open while no turn runs: what still runs, which
-/// the terminal would end.
+/// Why its terminal does not open, or close, while no turn runs: what still
+/// runs, which that would end.
 pub fn terminal_waits(s: &Session, zone: i64) -> Option<String> {
-    if s.runs != Runs::Headless || s.turn != Some(false) {
+    let runs = matches!(s.runs, Runs::Headless | Runs::Terminal);
+    if !runs || s.turn == Some(true) || (s.runs == Runs::Headless && s.turn.is_none()) {
         return None;
     }
     let (said, one) = still(s, zone)?;
-    let key = if one { "desktop.terminal.one" } else { "desktop.terminal.all" };
+    let key = match (s.runs, one) {
+        (Runs::Terminal, true) => "desktop.terminal.back_one",
+        (Runs::Terminal, false) => "desktop.terminal.back_all",
+        (_, true) => "desktop.terminal.one",
+        (_, false) => "desktop.terminal.all",
+    };
     Some(fill(key, &[("still", &said)]))
 }
 
@@ -1147,7 +1153,8 @@ pub fn terminal_button(client: &ProjectClient, s: &Session, group: usize, told: 
     let connected = client.is_connected();
     let open = matches!(s.runs, Runs::Opening | Runs::Terminal);
     // It opens and closes only while no turn runs, and opens once nothing does.
-    let may = s.may_open() || (s.runs == Runs::Terminal && s.turn != Some(true));
+    let back = s.runs == Runs::Terminal && s.turn != Some(true) && s.running.is_empty();
+    let may = s.may_open() || back;
     let act = (connected && may).then(|| session_act(&client.root, s.pane, SessionAct::Terminal));
     let waits = terminal_waits(s, client.zone);
     let plain = word("web.view.terminal");

@@ -128,10 +128,12 @@ fn told(events: &[Event]) -> Vec<String> {
                 continue;
             }
             Event::Words { text, child } => format!("{}says: {text}", by(child)),
-            Event::Thinking { child } => format!("{}thinks", by(child)),
+            Event::Thinking { child, .. } => format!("{}thinks", by(child)),
             Event::Session(_) => "session".into(),
             Event::Ready => "ready".into(),
             Event::Arrived(_) => "arrived".into(),
+            Event::Next => "next".into(),
+            Event::NotTaken(_) => "not taken".into(),
             Event::Tool { child, .. } => format!("{}runs", by(child)),
             Event::ToolEnded { ok, child, .. } => format!("{}ran {ok}", by(child)),
             Event::Asks(a) => match &a.what {
@@ -649,6 +651,56 @@ fn a_command_left_running_is_told_before_its_turn_ends_and_until_it_is_done() {
     let done = lines.iter().rposition(|l| l["v"]["params"]["update"]["status"] == "completed");
     let answered = lines.iter().rposition(|l| l["v"]["result"]["stopReason"].is_string());
     assert!(done.is_some() && done < answered);
+}
+
+/// Recorded with a command it was told to run beside its turn. Its turn ends
+/// with the call not done; once the command is, it begins a turn of its own,
+/// whose end its hook alone tells.
+#[test]
+fn a_command_whose_call_outlives_its_turn_is_left_running_until_the_call_is_done() {
+    let play = |op: &str| {
+        let mut p = speaking("antigravity", PathBuf::new());
+        p.open();
+        p.hear(&json!({"id": 1, "result": {}}));
+        p.hear(&json!({"id": 2, "result": {"sessionId": "none"}}));
+        p.prompt("p1", "Go on.", &[]);
+        let mut told: Vec<String> = Vec::new();
+        for line in recording("antigravity", op) {
+            if line["way"] == "out" {
+                p.cancel();
+                continue;
+            }
+            let mut v = line["v"].clone();
+            if v["params"]["sessionId"].is_string() {
+                v["params"]["sessionId"] = json!("none");
+            }
+            for event in p.hear(&v).events {
+                told.extend(match event {
+                    Event::Began(r) => {
+                        assert!(r.stops);
+                        assert_eq!(p.runs(), [(r.id, r.name.clone())]);
+                        Some(format!("left {}", r.name))
+                    }
+                    Event::Over(_, how) => Some(format!("over {how:?}")),
+                    Event::Ended(how) => {
+                        assert_eq!(p.rests(), [], "its hook tells of the same end");
+                        Some(format!("ended {how:?}"))
+                    }
+                    Event::Words { text, .. } => Some(text.trim().to_string()),
+                    _ => None,
+                });
+            }
+        }
+        (told, p.rests(), p.rests())
+    };
+    let left = "left date > began.txt; sleep 8; date > done.txt";
+    let (told, over, again) = play("leaves");
+    let all = ["It runs.", left, "ended Done", "over Some(Finished)", "All of it is done."];
+    assert_eq!(told, all);
+    assert_eq!((over, again), (vec![Event::Ended(End::Done)], vec![]));
+    let (told, over, _) = play("leaves-stopped");
+    assert_eq!(told, ["It runs.", left, "ended Done", "over Some(Stopped)"]);
+    assert_eq!(over, [], "no turn followed");
 }
 
 /// Grok Build says that its commands ended and began again each time the
@@ -1239,7 +1291,8 @@ fn a_typed_command_is_the_app_servers_own_call() {
         let sent = p.prompt("p2", typed, &[]).remove(0);
         let no = p.hear(&json!({"id": sent["id"], "error": {"message": "not now"}}));
         let failed = Event::Ended(End::Failed("not now".into()));
-        assert_eq!(no.events, [Event::Refused("not now".into()), failed], "{typed}");
+        let not_taken = Event::NotTaken("p2".into());
+        assert_eq!(no.events, [not_taken, Event::Refused("not now".into()), failed], "{typed}");
     }
 }
 
@@ -1296,6 +1349,22 @@ fn a_picture_goes_with_the_words_as_each_app_takes_one() {
     assert!(p.takes_pictures("/plan the parser"));
 }
 
+/// Antigravity's own words for a message said while its question is open.
+#[test]
+fn a_message_refused_in_a_turn_is_not_taken_and_the_turn_goes_on() {
+    let mut p = speaking("antigravity", "/w".into());
+    p.open();
+    let one = p.prompt("p1", "Copy it.", &[]).remove(0);
+    let two = p.prompt("p2", "And then?", &[]).remove(0);
+    let why = "Can't add this prompt to session s1: the running prompt is waiting for a \
+               permission or question answer";
+    let error = json!({"code": -32600, "message": why});
+    let no = p.hear(&json!({"id": two["id"], "error": error}));
+    assert_eq!(no.events, [Event::NotTaken("p2".into()), Event::Refused(why.into())]);
+    let done = p.hear(&json!({"id": one["id"], "result": {"stopReason": "end_turn"}}));
+    assert_eq!(done.events, [Event::Arrived("p1".into()), Event::Ended(End::Done)]);
+}
+
 /// A prompt whose turn never starts leaves no turn to wait for.
 #[test]
 fn a_prompt_the_app_server_refuses_ends_its_turn() {
@@ -1307,7 +1376,7 @@ fn a_prompt_the_app_server_refuses_ends_its_turn() {
     let sent = p.prompt("p2", "hello", &[]).remove(0);
     let no = p.hear(&json!({"id": sent["id"], "error": {"message": "no"}}));
     let failed = Event::Ended(End::Failed("no".into()));
-    assert_eq!(no.events, [Event::Refused("no".into()), failed]);
+    assert_eq!(no.events, [Event::NotTaken("p2".into()), Event::Refused("no".into()), failed]);
 }
 
 #[test]
@@ -1462,4 +1531,14 @@ fn reasoning_is_thinking_on_each_protocol() {
         let told = told(&p.hear(&line).events);
         assert_eq!(told, ["thinks"], "{harness}");
     }
+}
+
+#[test]
+fn a_prompt_that_comes_during_a_turn_of_its_own_has_its_own_end() {
+    // A command that was left running ends, the harness begins a turn to say
+    // so, and the prompt arrives before that turn is over.
+    let told = told(&play("claude-code", "left-asked", Vec::new()));
+    let from = told.iter().rposition(|t| t == "arrived").unwrap();
+    let after = ["arrived", "says: LEFT IT NOW", "next", "says: HELLO TO YOU", "ended Done"];
+    assert_eq!(told[from..], after, "{told:#?}");
 }

@@ -652,6 +652,17 @@ fn project_of(path: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// A read of a conversation, and whom to answer: of a pane, or of the session
+/// this row's key names.
+#[derive(Clone)]
+pub(super) struct Reading {
+    pub call: (u64, u64),
+    pub pane: Option<u32>,
+    pub unit: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
 type Files = std::collections::HashSet<PathBuf>;
 type Talks<'a> = (&'a str, Option<&'a str>, &'a mut Files);
 
@@ -663,18 +674,61 @@ impl Session {
         Some((&a.harness, a.session.as_deref(), &mut a.files))
     }
 
-    /// `read conversation`: a pane's newest page, the page before a cursor,
-    /// or what was added after one. A harness without `[conversation]`, or no
-    /// file known, found or allowed, reads as unreadable, never refused.
+    /// `read conversation`: a pane's, or with none a session's. `asks`: where
+    /// its harness is to say which words are thinking, the answer comes later.
+    pub(super) fn conversation_read(&mut self, at: usize, to: Reading, asks: bool) -> Answer {
+        let Reading { pane, unit, before, after, .. } = to.clone();
+        let newest = before.is_none() && after.is_none();
+        if asks
+            && newest
+            && let Some(of) = self.conversation_session(at, pane, &unit)
+        {
+            self.read_anew(&of);
+        }
+        let (read, unknown) = match pane {
+            Some(pane) => self.conversation(at, pane, before, after),
+            None => self.session_conversation(at, &unit, before, after),
+        };
+        // In its own terminal, its harness tells nobody else.
+        if !asks || !unknown || self.in_terminal(at, pane) {
+            return read;
+        }
+        let Some(of) = self.conversation_session(at, pane, &unit) else { return read };
+        self.ask_spoken(at, of, to);
+        Answer::Later
+    }
+
+    fn conversation_session(
+        &mut self,
+        at: usize,
+        pane: Option<u32>,
+        key: &str,
+    ) -> Option<(String, String)> {
+        let Some(pane) = pane else { return self.kept_session(at, key) };
+        let (harness, session, _) = self.talks(at, pane)?;
+        Some((harness.to_string(), session?.to_string()))
+    }
+
+    /// The harness and the id of a session no pane holds, by its row's key.
+    fn kept_session(&self, at: usize, key: &str) -> Option<(String, String)> {
+        let mut rows = self.projects[at].roster.index.rows.iter();
+        let row = rows.find(|r| r.key() == key && !r.id.is_empty());
+        row.map(|r| (r.harness.clone(), r.id.clone())).or_else(|| self.team_step_session(at, key))
+    }
+
+    /// A pane's newest page, the page before a cursor, or what was added after
+    /// one, and whether its harness is to be asked which of its words are
+    /// thinking. A harness without `[conversation]`, or no file known, found
+    /// or allowed, reads as unreadable, never refused.
     pub(super) fn conversation(
         &mut self,
         at: usize,
         pane: u32,
         before: Option<String>,
         after: Option<String>,
-    ) -> Answer {
+    ) -> (Answer, bool) {
         let Some((harness, session, files)) = self.talks(at, pane) else {
-            return Answer::No("no_pane", "there is no such pane here".into());
+            return (Answer::No("no_pane", "there is no such pane here".into()), false);
         };
         let (harness, session) = (harness.to_string(), session.map(str::to_string));
         // The files its items point at, found on the disk now: a device may
@@ -729,12 +783,9 @@ impl Session {
         key: &str,
         before: Option<String>,
         after: Option<String>,
-    ) -> Answer {
-        let row =
-            self.projects[at].roster.index.rows.iter().find(|r| r.key() == key && !r.id.is_empty());
-        let found = row.map(|r| (r.harness.clone(), r.id.clone()));
-        let Some((harness, id)) = found.or_else(|| self.team_step_session(at, key)) else {
-            return Answer::No("no_session", "there is no such session here".into());
+    ) -> (Answer, bool) {
+        let Some((harness, id)) = self.kept_session(at, key) else {
+            return (Answer::No("no_session", "there is no such session here".into()), false);
         };
         let of = (harness.as_str(), Some(id.as_str()));
         let mut files = self.projects[at].roster.past_files.remove(key).unwrap_or_default();
@@ -749,26 +800,28 @@ impl Session {
         (harness, session): (&str, Option<&str>),
         (before, after): (Option<String>, Option<String>),
         files: &mut std::collections::HashSet<PathBuf>,
-    ) -> Answer {
+    ) -> (Answer, bool) {
         use crate::conversation as c;
         use crate::harness::OnThisMachine;
         use weft_core::conversation::Cursor;
         use weft_core::steps::Said;
         let cursor = |t: Option<String>| t.map(|t| Cursor::of(&t).ok_or(())).transpose();
         let (Ok(before), Ok(after)) = (cursor(before), cursor(after)) else {
-            return Answer::No("bad_request", "that cursor is not one weftd gave".into());
+            return (Answer::No("bad_request", "that cursor is not one weftd gave".into()), false);
         };
         let p = &self.projects[at];
         let h = p.known.harnesses.find(harness);
         let Some((h, mapping)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
-            return Answer::Ok(c::Answer::Unreadable.json());
+            return (Answer::Ok(c::Answer::Unreadable.json()), false);
         };
         let path = session.and_then(|s| c::file(mapping, &h.config_home(), s));
         let mut read = match after {
             Some(after) => c::after(mapping, path.as_deref(), after),
             None => c::page(mapping, path.as_deref(), before),
         };
+        let mut unknown = false;
         if let c::Answer::Page { items, .. } | c::Answer::Grown { items, .. } = &mut read {
+            unknown = session.is_some_and(|s| self.plain(h, s, items));
             let of = session.map(|s| (harness.to_string(), s.to_string()));
             let stepped = of.as_ref().map(|of| self.own.stepped(of)).unwrap_or_default();
             Said::tell(items, stepped);
@@ -776,7 +829,7 @@ impl Session {
             let base = crate::files::Base { root: &p.root, home: home.as_deref() };
             crate::files::refs(items, &base, files);
         }
-        Answer::Ok(read.json())
+        (Answer::Ok(read.json()), unknown)
     }
 
     /// Where a file the pane's conversation pointed at (`unit`) is, or one
@@ -794,7 +847,7 @@ impl Session {
             (None, Some(key)) => {
                 // Read here by an earlier daemon: its newest page again.
                 if !self.projects[at].roster.past_files.contains_key(key)
-                    && let no @ Answer::No(..) = self.session_conversation(at, key, None, None)
+                    && let (no @ Answer::No(..), _) = self.session_conversation(at, key, None, None)
                 {
                     return no;
                 }

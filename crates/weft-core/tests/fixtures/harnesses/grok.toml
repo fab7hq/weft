@@ -50,6 +50,7 @@ commands = ["run_terminal_command"]
 argument = { run_terminal_command = "command" }
 person = { when = { "params.update.sessionUpdate" = "user_message_chunk" }, text = "params.update.content.text" }
 agent = { when = { "params.update.sessionUpdate" = "agent_message_chunk" }, text = "params.update.content.text" }
+thinking = { when = { "params.update.sessionUpdate" = "agent_thought_chunk" }, text = "params.update.content.text" }   # which its own file has among the replies, with nothing between them to tell
 steps = { when = { "params.update.sessionUpdate" = "tool_call" }, tool = "/params/update/_meta/x.ai~1tool/name", input = "params.update.rawInput", call = "params.update.toolCallId" }
 outcomes = { when = { "params.update.sessionUpdate" = ["tool_call", "tool_call_update"], "params.update.status" = ["completed", "failed"] }, call = "params.update.toolCallId", failed = { "params.update.status" = "failed" }, exit = { text = "params.update.rawOutput.exit_code", code = [""] } }
 

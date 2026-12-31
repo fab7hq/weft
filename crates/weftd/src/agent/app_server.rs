@@ -413,7 +413,7 @@ impl AppServer {
             }
             "item/agentMessage/delta" => Some(Event::Words { text: text(&params["delta"]), child }),
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                Some(Event::Thinking { child })
+                Some(Event::Thinking { text: text(&params["delta"]), child })
             }
             "item/started" | "item/completed" => {
                 let item = &params["item"];
@@ -521,7 +521,7 @@ fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
             }
             None => item["clientId"].as_str().map(|id| Event::Arrived(id.into())),
         },
-        "reasoning" if starts => Some(Event::Thinking { child }),
+        "reasoning" if starts => Some(Event::Thinking { text: String::new(), child }),
         "userMessage" | "agentMessage" | "reasoning" => None,
         name if starts => {
             let input = item.get("command").unwrap_or(item).clone();

@@ -162,6 +162,14 @@ impl Queue {
         }
     }
 
+    /// Its harness did not take it: it is the person's to send again.
+    pub fn not_taken(&mut self, id: &str, now: i64) {
+        let of = self.0.iter_mut().find(|m| m.id == id && m.state != State::NotSent);
+        if let Some(m) = of {
+            m.becomes(State::NotSent, now);
+        }
+    }
+
     /// Nothing more will be said of what was handed over.
     pub fn unsigned(&mut self, now: i64) -> bool {
         self.all(State::Handed, State::Unconfirmed, now)

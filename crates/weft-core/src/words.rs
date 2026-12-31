@@ -1124,6 +1124,8 @@ pub const WORDS: &[(&str, &str)] = &[
     // The terminal button while it is off: `{still}` is `session.still_…`.
     ("desktop.terminal.one", "{still}. The terminal would end it."),
     ("desktop.terminal.all", "{still}. The terminal would end them."),
+    ("desktop.terminal.back_one", "{still}. Going back would end it."),
+    ("desktop.terminal.back_all", "{still}. Going back would end them."),
     ("desktop.end.title", "End {harness}?"),
     ("desktop.end.what", "Its conversation stays here, and Resume goes on with it."),
     ("desktop.end.works", "It is still working: its turn stops too."),

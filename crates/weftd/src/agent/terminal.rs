@@ -3,11 +3,11 @@
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use super::Start;
 use super::left::{MARK, Seen};
-use super::session::watch;
+use super::session::{stop, watch};
+use super::{Event, Start};
 use crate::harness::Harness;
 use crate::pane::Pane;
 
@@ -17,13 +17,16 @@ pub type Printed = Receiver<(u64, Vec<u8>)>;
 pub struct Terminal {
     pub pane: Pane,
     seen: Arc<Mutex<Seen>>,
+    /// When its first turn began.
+    first: Arc<OnceLock<i64>>,
 }
 
 impl Terminal {
     /// Open `h`'s terminal of `size` (rows, columns) in `start.folder`, its
     /// processes marked and kept as a [`Session`](super::Session)'s are, on
     /// the light sheet when `light`. What it prints comes out of the
-    /// receiver, which closes once it is gone.
+    /// receiver, which closes once it is gone; `tell` hears of what runs in
+    /// it beside the harness itself.
     pub fn open(
         h: &Harness,
         start: &Start,
@@ -31,6 +34,7 @@ impl Terminal {
         kept: &Path,
         size: (u16, u16),
         light: bool,
+        tell: impl Fn(Event) + Send + 'static,
     ) -> anyhow::Result<(Terminal, Printed)> {
         let args = words(h, start.resume.as_deref());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -40,9 +44,20 @@ impl Terminal {
         let folder = start.folder.to_string_lossy();
         let mut pane = Pane::spawn_args(&h.title, &h.program, &args, &folder, &env, size, light)?;
         let seen = Arc::new(Mutex::new(Seen::new(pane.id().unwrap_or(0), mark, kept)));
-        watch(Arc::downgrade(&seen));
+        let first = Arc::new(OnceLock::new());
+        watch(Arc::downgrade(&seen), Some(first.clone()), tell);
         let printed = pane.stream_output();
-        Ok((Terminal { pane, seen }, printed))
+        Ok((Terminal { pane, seen, first }, printed))
+    }
+
+    /// A turn runs in it: what starts from now on may be a command.
+    pub fn works(&self) {
+        let _ = self.first.set(crate::turns::now_millis());
+    }
+
+    /// Stop one thing that runs in it, by the id it was told with.
+    pub fn stop(&self, id: &str) {
+        stop(&self.seen, id);
     }
 
     /// End it and everything it started. Back once they are gone: its session

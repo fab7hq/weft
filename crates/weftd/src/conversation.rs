@@ -348,7 +348,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("brain/s-agy/.system_generated/logs");
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("transcript.jsonl");
+        // The one beside it, which it cuts, is not read.
+        std::fs::write(dir.join("transcript.jsonl"), "{}\n").unwrap();
+        let path = dir.join("transcript_full.jsonl");
         std::fs::write(&path, agy_fixture).unwrap();
 
         let found = file(&agy, home.path(), "s-agy").expect("found by brain/{session} find");

@@ -1,23 +1,26 @@
 //! A running agent session: the harness's process with its protocol on its
 //! standard input and output, and everything it started ended with it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use weft_core::models::Model;
 use weft_core::session::last_printed;
 
-use super::left::{MARK, Seen};
+use super::left::{Left, MARK, Seen};
 use super::past::Past;
-use super::{Answer, Ask, Event, Pick, Picture, Print, Protocol, Start, protocol};
+use super::{
+    Answer, Ask, Event, How, Kind, Pick, Picture, Print, Protocol, Running, Start, protocol,
+};
 use crate::harness::{Harness, OnThisMachine};
+use crate::turns::now_millis;
 
 /// How long a harness has to end by itself once its input is closed.
 const GRACE: Duration = Duration::from_secs(5);
@@ -102,8 +105,14 @@ impl Session {
         });
         let pid = child.id();
         follow(Arc::downgrade(&protocol), Arc::downgrade(&events));
+        let told = Arc::downgrade(&events);
         std::thread::spawn(move || gone(pid, &all_read, &errors, &events));
-        watch(Arc::downgrade(&seen));
+        watch(Arc::downgrade(&seen), None, move |event| {
+            let Some(events) = told.upgrade() else { return };
+            if let Some(events) = events.lock().expect("events").as_ref() {
+                let _ = events.send(event);
+            }
+        });
         Ok((Session { child, protocol, out, seen }, heard))
     }
 
@@ -142,10 +151,33 @@ impl Session {
         self.send([message]);
     }
 
-    /// Stop one thing that runs beside the turn.
+    /// Stop one thing that runs beside the turn: what no harness knows of, and
+    /// a command its harness cannot stop alone, by its processes.
     pub fn stop(&self, id: &str) {
-        let messages = self.protocol.lock().expect("protocol").stop(id);
+        if let Some(of) = left_as(id) {
+            return stop_left(&self.seen, of);
+        }
+        let mut protocol = self.protocol.lock().expect("protocol");
+        let messages = protocol.stop(id);
+        let runs = if messages.is_empty() { protocol.runs() } else { Vec::new() };
+        drop(protocol);
         self.send(messages);
+        if !runs.iter().any(|(of, _)| of == id) {
+            return;
+        }
+        let mut seen = self.seen.lock().expect("seen");
+        seen.look();
+        let of = seen.runs(id, &runs);
+        drop(seen);
+        if let Some(of) = of {
+            stop_left(&self.seen, of);
+        }
+    }
+
+    /// Its harness's hook says that no turn runs: the end of one it began by
+    /// itself, where nothing else tells that.
+    pub fn rests(&self) -> Vec<Event> {
+        self.protocol.lock().expect("protocol").rests()
     }
 
     /// End the session: its input closes, and the harness is killed if it is
@@ -269,13 +301,72 @@ fn gone(pid: u32, all_read: &Receiver<()>, errors: &Mutex<Vec<u8>>, events: &Eve
     }
 }
 
-/// Look at what runs under the harness now and then, for as long as the
-/// session is held: once the harness is gone, nobody can tell any more.
-pub(super) fn watch(seen: Weak<Mutex<Seen>>) {
+/// The id of what runs in a process session, as it is told.
+const LEFT: &str = "process ";
+
+fn left_as(id: &str) -> Option<u32> {
+    id.strip_prefix(LEFT)?.parse().ok()
+}
+
+/// End what runs in a process session, off the caller's thread.
+fn stop_left(seen: &Arc<Mutex<Seen>>, of: u32) {
+    let seen = seen.clone();
     std::thread::spawn(move || {
-        while let Some(seen) = seen.upgrade() {
-            seen.lock().expect("seen").look();
-            drop(seen);
+        let pids = seen.lock().expect("seen").stops(of);
+        crate::pane::end_now(&pids);
+    });
+}
+
+/// Stop what [`watch`] told of by `id`.
+pub(super) fn stop(seen: &Arc<Mutex<Seen>>, id: &str) {
+    if let Some(of) = left_as(id) {
+        stop_left(seen, of);
+    }
+}
+
+/// Look at what runs under the harness now and then, for as long as the
+/// session is held: once the harness is gone, nobody can tell any more. A
+/// command that outlived the shell it was run in is told of, and its end. A
+/// harness in its own terminal tells of none: there each is told of that began
+/// since its first turn did (`first`). What ran before that is its own.
+pub(super) fn watch(
+    seen: Weak<Mutex<Seen>>,
+    first: Option<Arc<OnceLock<i64>>>,
+    tell: impl Fn(Event) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let (mut before, mut told) = (BTreeMap::<u32, i64>::new(), BTreeSet::new());
+        while let Some(held) = seen.upgrade() {
+            let mut now = held.lock().expect("seen");
+            now.look();
+            let all = now.left();
+            let known = |of: u32| before.get(&of).copied().unwrap_or_else(now_millis);
+            before = all.iter().map(|l| (l.session, known(l.session))).collect();
+            let told_of = |l: &Left| match &first {
+                None => l.alone,
+                Some(first) => first.get().is_some_and(|first| before[&l.session] >= *first),
+            };
+            let left: Vec<_> = all.into_iter().filter(told_of).collect();
+            let part = |l: &Left| l.under.is_some_and(|up| left.iter().any(|l| l.session == up));
+            let left: Vec<_> = left.iter().filter(|l| !part(l)).cloned().collect();
+            let over: Vec<u32> =
+                told.iter().copied().filter(|t| !left.iter().any(|l| l.session == *t)).collect();
+            for of in over {
+                told.remove(&of);
+                let how = now.was_stopped(of).then_some(How::Stopped);
+                tell(Event::Over(format!("{LEFT}{of}"), how));
+            }
+            drop(now);
+            drop(held);
+            for l in &left {
+                let since = before[&l.session];
+                // One that ends with its shell is there a moment longer.
+                if now_millis() - since >= 900 && told.insert(l.session) {
+                    let id = format!("{LEFT}{}", l.session);
+                    let command = Running::new(id, Kind::Command, l.name.clone(), since);
+                    tell(Event::Began(Running { stops: true, ..command }));
+                }
+            }
             std::thread::sleep(LOOK);
         }
     });
@@ -430,6 +521,78 @@ wait"#;
         assert!(pids.iter().all(|p| running(*p)), "the harness alone was killed");
         session.end();
         assert!(!pids.iter().any(|p| running(*p)), "{pids:?} still run");
+    }
+
+    /// As harnesses run a command: a shell in a process session of its own. One
+    /// goes at once and leaves a command behind; the other is a helper that
+    /// stays, and is nobody's command.
+    const SHELLS: &str = r#"own() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
+own /bin/sh -c 'exec /bin/sleep 601' &
+own /bin/sh -c '/bin/sleep 600 & echo $! > left'
+wait"#;
+
+    #[test]
+    fn a_command_that_outlived_its_shell_is_told_of_and_stopped_alone() {
+        let (session, events, dir) = started(SHELLS, "alone");
+        session.prompt("p1", "leave it", &[], false);
+        let Event::Began(one) = next(&events) else { panic!("not told") };
+        assert_eq!((one.name.as_str(), one.kind, one.stops), ("sleep 600", Kind::Command, true));
+        let pid = std::fs::read_to_string(dir.path().join("left")).unwrap().trim().parse().unwrap();
+        assert!(running(pid));
+        session.stop(&one.id);
+        assert_eq!(next(&events), Event::Over(one.id, Some(How::Stopped)));
+        assert!(!running(pid));
+        assert!(session.seen.lock().unwrap().left().iter().any(|l| l.name == "sleep 601"));
+        assert!(events.recv_timeout(LOOK * 3).is_err(), "nothing else is told of");
+    }
+
+    /// Its harness has no call that stops one command: its processes are ended.
+    #[test]
+    fn a_command_its_harness_cannot_stop_alone_is_stopped_by_its_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = weft_core::harness::fixture::file("antigravity");
+        // Its shell becomes the command itself.
+        let command = "/bin/sleep 602";
+        let call = json!({"method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "name": "run_command",
+            "rawInput": {"CommandLine": command}}}});
+        let script = format!(
+            r#"read -r _; echo '{{"id":1,"result":{{}}}}'
+read -r _; echo '{{"id":2,"result":{{"sessionId":"s1"}}}}'
+read -r _; echo '{call}'
+/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/sh -c '{command}' &
+echo '{{"id":3,"result":{{"stopReason":"end_turn"}}}}'
+wait; sleep 600"#
+        );
+        std::fs::write(dir.path().join("agent.sh"), script).unwrap();
+        table["program"] = json!("/bin/sh");
+        table["args"] = json!([dir.path().join("agent.sh")]);
+        table["headless"]["command"] = json!([]);
+        let h = Harness::of("stand-in", &table).unwrap();
+        let start = Start {
+            folder: dir.path().into(),
+            resume: None,
+            env: Vec::new(),
+            words: Vec::new(),
+            only_lists: false,
+        };
+        let (session, events) =
+            Session::start(&h, start, "by-process", &dir.path().join("agents")).unwrap();
+        while next(&events) != Event::Ready {}
+        session.prompt("p1", "leave it", &[], false);
+        let one = loop {
+            if let Event::Began(one) = next(&events) {
+                break one;
+            }
+        };
+        assert_eq!((one.name.as_str(), one.stops), (command, true));
+        std::thread::sleep(LOOK * 2);
+        let all = [(one.id.clone(), command.to_string())];
+        let runs = || session.seen.lock().unwrap().runs(&one.id, &all);
+        assert!(runs().is_some());
+        session.stop(&one.id);
+        std::thread::sleep(LOOK * 2);
+        assert_eq!(runs(), None);
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub mod sessions;
 pub mod side;
 pub mod signal;
 pub mod skip;
+pub mod spoken;
 pub mod state;
 pub mod steps;
 pub mod sync;

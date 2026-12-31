@@ -46,6 +46,13 @@ pub struct Acp {
     delegated: Vec<(String, Option<String>)>,
     /// The commands left running, and what each printed.
     commands: Vec<(String, String)>,
+    /// The commands whose calls are not done, where it says nothing else of
+    /// one left running, and whether a turn ended with it.
+    open: Vec<(Running, bool)>,
+    /// Those of them that the person stopped: it says only that they failed.
+    stopped: Vec<String>,
+    /// A turn that it began itself runs.
+    own: bool,
 }
 
 struct Past {
@@ -89,6 +96,9 @@ impl Acp {
             entries: Value::Null,
             delegated: Vec::new(),
             commands: Vec::new(),
+            open: Vec::new(),
+            stopped: Vec::new(),
+            own: false,
         }
     }
 
@@ -112,6 +122,11 @@ impl Acp {
         if let Some(at) = self.prompts.iter().position(|p| p.call == call) {
             let prompt = self.prompts.remove(at);
             let mut events = signed_out(message);
+            // One added to a turn and refused: the turn goes on without it.
+            if let Some(error) = message.get("error").filter(|_| at > 0 && !prompt.arrived) {
+                events.extend(command_done(prompt.id, Some(refusal(error)), false));
+                return Heard { events, send: Vec::new() };
+            }
             // Its answer says that it was taken, where nothing said so before.
             if message.get("result").is_some() && !prompt.arrived {
                 events.push(Event::Arrived(prompt.id));
@@ -277,8 +292,41 @@ impl Acp {
         }
         // They are done with the turn: how each ended is not said.
         let delegated = std::mem::take(&mut self.delegated).into_iter();
-        let over = delegated.map(|(call, _)| Event::Over(call, None));
-        over.chain([Event::Ended(end)]).collect()
+        let mut over: Vec<_> = delegated.map(|(call, _)| Event::Over(call, None)).collect();
+        self.own = false;
+        for (command, left) in self.open.iter_mut().filter(|(_, left)| !left) {
+            *left = true;
+            over.push(Event::Began(command.clone()));
+        }
+        over.push(Event::Ended(end));
+        over
+    }
+
+    /// A call that runs a command begins or is done. One that is not done as
+    /// its turn ends goes on by itself.
+    fn command(&mut self, update: &Value) -> Option<Event> {
+        let id = text(&update["toolCallId"]);
+        if update["sessionUpdate"] == "tool_call" {
+            let request = self.how.request.command(&update["rawInput"]);
+            if let Some(command) = request.filter(|_| self.how.left.is_none()) {
+                let command = Running::new(id, Kind::Command, command.into(), now_millis());
+                self.open.push((Running { stops: true, ..command }, false));
+            }
+            return None;
+        }
+        let how = match update["status"].as_str()? {
+            "completed" if update["rawOutput"]["exit_code"].as_i64().is_none_or(|c| c == 0) => {
+                How::Finished
+            }
+            "completed" => How::Failed,
+            "failed" => How::Failed,
+            _ => return None,
+        };
+        let at = self.open.iter().position(|(c, _)| c.id == id)?;
+        let (_, left) = self.open.remove(at);
+        let stopped = self.stopped.iter().position(|s| *s == id).map(|at| self.stopped.remove(at));
+        let how = stopped.map_or(how, |_| How::Stopped);
+        left.then_some(Event::Over(id, Some(how)))
     }
 
     /// How full the conversation is, by a prompt's answer and the entry of the
@@ -466,7 +514,9 @@ fn update(update: &Value, child: Option<String>) -> Option<Event> {
         "agent_message_chunk" => {
             Some(Event::Words { text: text(&update["content"]["text"]), child })
         }
-        "agent_thought_chunk" => Some(Event::Thinking { child }),
+        "agent_thought_chunk" => {
+            Some(Event::Thinking { text: text(&update["content"]["text"]), child })
+        }
         // What its lead asked of it; the person's own come back only as a
         // session is loaded.
         "user_message_chunk" if update["_meta"]["hideFromScrollback"] != true => {
@@ -614,6 +664,16 @@ impl Protocol for Acp {
                         let mut events: Vec<_> =
                             update(&params["update"], child).into_iter().collect();
                         if own {
+                            let works = |e: &Event| {
+                                matches!(
+                                    e,
+                                    Event::Words { .. }
+                                        | Event::Thinking { .. }
+                                        | Event::Tool { .. }
+                                )
+                            };
+                            self.own |= self.prompts.is_empty() && events.iter().any(works);
+                            events.extend(self.command(&params["update"]));
                             events.extend(self.listed(&params["update"]));
                             events.extend(self.delegates(&params["update"]));
                         }
@@ -661,11 +721,14 @@ impl Protocol for Acp {
     }
 
     fn cancel(&mut self) -> Vec<Value> {
+        // It ends the commands left running too.
+        self.stopped = self.open.iter().map(|(c, _)| c.id.clone()).collect();
         let params = json!({"sessionId": self.session});
         vec![json!({"jsonrpc": "2.0", "method": "session/cancel", "params": params})]
     }
 
     fn stop(&mut self, id: &str) -> Vec<Value> {
+        self.stopped.extend(self.open.iter().find(|(c, _)| c.id == id).map(|(c, _)| c.id.clone()));
         let left = self.commands.iter().any(|(of, _)| of == id);
         let how = match left {
             true => self.how.left.as_ref().and_then(|l| l.stop.clone()),
@@ -673,6 +736,15 @@ impl Protocol for Acp {
         };
         let Some(how) = how else { return Vec::new() };
         vec![self.call(&how.method, json!({"sessionId": self.session, how.id.as_str(): id}))]
+    }
+
+    fn runs(&self) -> Vec<(String, String)> {
+        self.open.iter().map(|(c, _)| (c.id.clone(), c.name.clone())).collect()
+    }
+
+    fn rests(&mut self) -> Vec<Event> {
+        let over = self.own && self.prompts.is_empty() && self.how.own_turn.is_none();
+        if over { self.ended(End::Done) } else { Vec::new() }
     }
 
     fn printed(&self) -> Vec<(String, Print)> {

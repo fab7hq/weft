@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
+use crate::spoken::Spoken;
 use crate::wrapped::Form;
 
 /// A harness file's `[conversation]`.
@@ -29,6 +30,10 @@ pub struct Conversation {
     pub skip: Vec<String>,
     pub person: Rules<TextRule>,
     pub agent: Rules<TextRule>,
+    /// What the agent thinks, where its messages tell it apart and its own
+    /// file does not: never drawn, and taken out of the replies there.
+    #[serde(default)]
+    pub thinking: Option<Rules<TextRule>>,
     pub steps: Rules<StepRule>,
     #[serde(default)]
     pub outcomes: Option<Rules<OutcomeRule>>,
@@ -267,6 +272,23 @@ impl Conversation {
         let mut items = Vec::new();
         entries.iter().for_each(|e| self.entry(e, &mut items));
         items
+    }
+
+    /// Which words of these entries are replies, and which thinking.
+    pub fn spoken(&self, entries: &[Value], heard: &mut Spoken) {
+        heard.whole();
+        for e in entries {
+            let says = |rules: &Rules<TextRule>| {
+                let rule = rules.list().iter().find(|r| fields(e, &r.when))?;
+                path(e, &rule.text).map(text_of)
+            };
+            match (says(&self.agent), self.thinking.as_ref().and_then(says)) {
+                (Some(text), _) => heard.said(&text),
+                (_, Some(text)) => heard.thought(&text),
+                _ => heard.whole(),
+            }
+        }
+        heard.whole();
     }
 
     /// One entry's items, in order: a message or reply, its steps, then the

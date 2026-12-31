@@ -193,7 +193,7 @@ pub enum Place {
     /// The payload path of its text.
     At(String),
     /// A file of JSON lines the payload names, one of whose lines holds it.
-    InFile(InFile),
+    InFile(Box<InFile>),
 }
 
 /// A prompt kept in a file the payload names (a transcript): its last line,
@@ -206,6 +206,10 @@ pub enum Place {
 pub struct InFile {
     /// The payload path of the file's path.
     pub file: String,
+    /// The name of the file read in its place, in the same folder: one whose
+    /// lines the harness does not cut.
+    #[serde(default)]
+    pub beside: Option<String>,
     /// Dotted paths in the line, and the value each must have.
     #[serde(default)]
     pub last: serde_json::Map<String, Value>,
@@ -240,6 +244,14 @@ impl Prompt {
 }
 
 impl InFile {
+    /// The file to read, as the payload names it.
+    fn path(&self, payload: &Value) -> Option<String> {
+        let named = text_at(payload, &self.file)?;
+        let Some(beside) = &self.beside else { return Some(named) };
+        let path = std::path::Path::new(&named).with_file_name(beside);
+        Some(path.to_string_lossy().into_owned())
+    }
+
     /// The line this place reads in a file's end, and where in it the line
     /// starts.
     fn line(&self, tail: &str) -> Option<(usize, Value)> {
@@ -576,7 +588,7 @@ impl Signal {
                 Place::At(path) => text_at(payload, path)
                     .map(|text| Received { text: self.unwrap.plain(text), key: None }),
                 Place::InFile(f) => {
-                    let file = text_at(payload, &f.file)?;
+                    let file = f.path(payload)?;
                     let (start, end) = tail(&file)?;
                     let (at, line) = f.line(&end)?;
                     let mut text = f.text(&line)?;
@@ -623,7 +635,7 @@ impl Signal {
         match self.said.as_ref()? {
             Place::At(path) => text_at(payload, path),
             Place::InFile(f) => {
-                let (_, end) = tail(&text_at(payload, &f.file)?)?;
+                let (_, end) = tail(&f.path(payload)?)?;
                 f.text(&f.line(&end)?.1)
             }
         }
@@ -644,6 +656,7 @@ impl Signal {
         let (_, end) = tail(&text_at(payload, &g.file)?)?;
         let place = InFile {
             file: g.file.clone(),
+            beside: None,
             last: g.last.clone(),
             newest: true,
             field: g.field.clone(),
@@ -1332,6 +1345,25 @@ mod tests {
             None,
             "a later invocation of the same turn"
         );
+    }
+
+    /// The transcript its hooks name has each long text cut.
+    #[test]
+    fn antigravitys_words_are_read_where_they_are_whole() {
+        let s = signal("antigravity");
+        let payload = json!({"conversationId": "a1", "workspacePaths": ["/w"],
+            "transcriptPath": "/b/a1/logs/transcript.jsonl"});
+        let logs = |path: &str| {
+            let whole = path == "/b/a1/logs/transcript_full.jsonl";
+            let text = if whole { "all of it" } else { "all <truncated 5 bytes>" };
+            let request = format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>");
+            let lines = [("PLANNER_RESPONSE", text), ("USER_INPUT", &request)]
+                .map(|(kind, text)| format!("{}\n", json!({"type": kind, "content": text})));
+            Some((0, lines.concat()))
+        };
+        assert_eq!(s.said("Stop", &payload, &logs).as_deref(), Some("all of it"));
+        let prompt = s.prompt_in("PreInvocation", &payload, &logs, &|_| None).unwrap();
+        assert_eq!(prompt.text, "all of it");
     }
 
     /// A made-up harness that records some prompts only in its transcript:
