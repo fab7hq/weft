@@ -25,7 +25,7 @@ request = { command = "command", about = ["description"] }
 tools = { run_terminal_command = "Shell", read_file = "Read", search_replace = "Edit" }
 plan_mode = "plan"
 plan_ready = "_x.ai/exit_plan_mode"
-plan_text = "planContent"
+plan = { text = "planContent", about = ["sessionId", "toolCallId"], fields = ["name", "overview", "todos", "isProject"] }
 signed_in = "/_meta/defaultAuthMethodId"
 lists = { forget = ["sessions", "delete"] }
 subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id", name = "description", how = "status", stop = { method = "_x.ai/subagent/cancel", id = "subagentId" } }

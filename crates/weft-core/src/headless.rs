@@ -84,9 +84,9 @@ pub struct Headless {
     /// theirs, whatever they allow without asking.
     #[serde(default)]
     pub plan_ready: Option<String>,
-    /// Where that request has the plan itself, in Markdown.
+    /// Where that request has the plan itself, and what else is in it.
     #[serde(default)]
-    pub plan_text: Option<String>,
+    pub plan: Option<Plan>,
     /// Where its first answer names who is signed in, for a harness that says
     /// it there: a JSON pointer, null when nobody is.
     #[serde(default)]
@@ -159,6 +159,36 @@ impl Request {
         let said = [&self.command, &self.folder];
         fields.retain(|key, _| !said.iter().any(|s| s.as_ref() == Some(key)));
         fields
+    }
+}
+
+/// What a request for the person's yes to a plan has in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// The plan, in Markdown.
+    pub text: String,
+    /// What is only said of it, and allows nothing.
+    #[serde(default)]
+    pub about: Vec<String>,
+    /// The fields its harness writes above a plan.
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+impl Plan {
+    /// The plan without its harness's own fields above it. With any other
+    /// there, all of it is the plan.
+    fn said<'a>(&self, input: &'a Value) -> &'a str {
+        let text = input[&self.text].as_str().unwrap_or_default().trim();
+        let Some((above, plan)) = text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n"))
+        else {
+            return text;
+        };
+        let known = above.lines().all(|l| {
+            l.starts_with(' ')
+                || l.split_once(':').is_some_and(|(k, _)| self.fields.iter().any(|f| f == k))
+        });
+        if known { plan.trim() } else { text }
     }
 }
 
@@ -294,15 +324,20 @@ impl Headless {
         serde_json::from_value(v.clone()).ok()
     }
 
-    /// The plan this request asks the person's yes to, in Markdown, without
-    /// the fields its harness keeps above it. None for any other request, and
-    /// for one that has no plan in it.
-    pub fn plan(&self, tool: &str, input: &Value) -> Option<String> {
+    /// The plan this request asks the person's yes to, in Markdown, and what
+    /// else a yes to it allows. None for any other request, and for one that
+    /// has no plan in it.
+    pub fn plan(
+        &self,
+        tool: &str,
+        input: &Value,
+    ) -> Option<(String, serde_json::Map<String, Value>)> {
         self.plan_ready.as_deref().filter(|ready| *ready == tool)?;
-        let text = input[self.plan_text.as_deref()?].as_str()?.trim();
-        let fields = text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n"));
-        let plan = fields.map_or(text, |(_, plan)| plan).trim();
-        (!plan.is_empty()).then(|| plan.to_string())
+        let of = self.plan.as_ref()?;
+        let plan = of.said(input);
+        let mut also = input.as_object()?.clone();
+        also.retain(|key, _| *key != of.text && !of.about.contains(key));
+        (!plan.is_empty()).then(|| (plan.to_string(), also))
     }
 
     /// The words after the program for a session, a new one or `resume`; none

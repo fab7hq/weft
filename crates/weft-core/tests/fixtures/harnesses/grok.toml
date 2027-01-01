@@ -27,7 +27,7 @@ request = { command = "command", about = ["description"] }   # in a request, the
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"
 plan_ready = "_x.ai/exit_plan_mode"   # its request for the person's yes to a plan
-plan_text = "planContent"   # where that request has the plan, in Markdown
+plan = { text = "planContent", about = ["sessionId", "toolCallId"], fields = ["name", "overview", "todos", "isProject"] }   # where that request has the plan, what in it allows nothing, and the fields above a plan
 signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
 lists = { forget = ["sessions", "delete"] }   # its models and their efforts are told by a session alone: one with nothing said in it, deleted after
 child = "/toolCall/_meta/x.ai~1requestingSessionId"

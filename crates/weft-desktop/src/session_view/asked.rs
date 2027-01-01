@@ -131,15 +131,14 @@ fn asked(
                 let at = folder.as_deref().unwrap_or(name);
                 let title = fill("request.run", &[("harness", h), ("project", at)]);
                 let mut body = vec![code(command)];
-                if !also.is_empty() {
-                    let also = input_said(&serde_json::Value::Object(also.clone()));
-                    body.push(code(&also).layer("request also"));
-                }
+                body.extend(also_allows(also));
                 (title, body)
             }
-            What::Plan { plan } => {
+            What::Plan { plan, also } => {
                 let title = fill("request.plan", &[("harness", h), ("project", name)]);
-                (title, vec![crate::markdown_view::message(plan).layer("request plan")])
+                let mut body = vec![crate::markdown_view::message(plan).layer("request plan")];
+                body.extend(also_allows(also));
+                (title, body)
             }
             What::Permission { tool, input, .. } => {
                 let with = [("harness", h.as_str()), ("tool", tool), ("project", name)];
@@ -154,6 +153,12 @@ fn asked(
             },
         },
     })
+}
+
+/// What else a yes allows, when it allows more than what is shown over it.
+fn also_allows(also: &serde_json::Map<String, serde_json::Value>) -> Option<Element> {
+    let said = || code(&input_said(&serde_json::Value::Object(also.clone())));
+    (!also.is_empty()).then(|| said().layer("request also"))
 }
 
 /// What the person picks from and writes in, for each part of `ask`.

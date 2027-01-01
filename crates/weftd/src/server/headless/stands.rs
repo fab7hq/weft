@@ -358,7 +358,7 @@ impl Agent {
             What::Questions(_) => None,
         };
         let what = match &ask.what {
-            _ if let Some(plan) = plan => session::What::Plan { plan },
+            _ if let Some((plan, also)) = plan => session::What::Plan { plan, also },
             What::Permission { tool, input } => {
                 let command = self.how.request.command(input).map(str::to_string);
                 let for_session = command.is_some();

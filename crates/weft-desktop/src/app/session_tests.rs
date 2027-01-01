@@ -385,6 +385,17 @@ fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
 }
 
 #[test]
+fn a_yes_to_a_plan_shows_what_else_it_allows() {
+    let ask = json!([{"id": 4, "child": null, "plan": "# The plan",
+                      "also": {"allowedPrompts": [{"tool": "Bash", "prompt": "run tests"}]}}]);
+    let (_tmp, app, _wire) = talking(with(json!({"turn": true, "asks": ask})));
+    let tree = app.render();
+    assert_eq!(text(&tree, "request plan"), "The plan");
+    let also = text(&tree, "request also");
+    assert!(also.contains("allowedPrompts") && also.contains("run tests"), "{also}");
+}
+
+#[test]
 fn a_yes_to_a_command_shows_all_that_it_allows() {
     let ask = json!([{"id": 4, "child": null, "tool": "command", "input": {}, "command": "ls",
                       "folder": "/etc", "also": {"additionalPermissions": {"network": true}},

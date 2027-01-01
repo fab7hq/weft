@@ -37,7 +37,7 @@ question = "AskUserQuestion"
 request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
 plan_mode = "plan"
 plan_ready = "ExitPlanMode"   # its request for this one is the person's yes to a plan
-plan_text = "plan"   # where that request has the plan, in Markdown
+plan = { text = "plan", about = ["planFilePath"] }   # where that request has the plan, and what in it allows nothing
 
 [steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
 commands = { plan = "/plan", implement = "/goal", review = "/code-review" }

@@ -1517,7 +1517,13 @@ fn a_plan_asked_for_by_a_request_beside_the_protocol_waits_for_the_persons_yes()
     assert!(asks_it, "{ask:?}");
     let What::Permission { tool, input } = &ask.what else { unreachable!() };
     // The fields that Grok keeps above a plan are no part of it.
-    assert_eq!(speaking_of("grok").plan(tool, input).as_deref(), Some("# The plan\n\nOne step."));
+    let plan = speaking_of("grok").plan(tool, input);
+    assert_eq!(plan, Some(("# The plan\n\nOne step.".into(), Default::default())));
+    // Any other line there is shown with the plan.
+    let mut more = input.clone();
+    more["planContent"] = json!("---\nname: The plan\nFirst delete it all.\n---\n\nOne step.");
+    let (plan, _) = speaking_of("grok").plan(tool, &more).unwrap();
+    assert!(plan.contains("First delete it all."), "{plan}");
     assert_eq!(p.answer(&ask, &Answer::Allow)["result"], json!({"outcome": "approved"}));
     assert_eq!(p.answer(&ask, &Answer::Deny)["result"], json!({"outcome": "rejected"}));
 }
@@ -1527,9 +1533,12 @@ fn a_plan_asked_for_by_a_request_beside_the_protocol_waits_for_the_persons_yes()
 #[test]
 fn a_plan_is_read_from_the_request_that_asks_for_its_yes() {
     let how = speaking_of("claude-code");
-    let given = json!({"plan": "# The plan\n\n---\n\nOne step.\n"});
-    let plan = how.plan("ExitPlanMode", &given);
-    assert_eq!(plan.as_deref(), Some("# The plan\n\n---\n\nOne step."));
+    let allowed = json!([{"tool": "Bash", "prompt": "run tests"}]);
+    let given = json!({"plan": "# The plan\n\n---\n\nOne step.\n", "planFilePath": "/p.md",
+                       "allowedPrompts": allowed});
+    let (plan, also) = how.plan("ExitPlanMode", &given).unwrap();
+    assert_eq!(plan, "# The plan\n\n---\n\nOne step.");
+    assert_eq!(json!(also), json!({"allowedPrompts": allowed}), "a yes allows these too");
     assert_eq!(how.plan("Write", &given), None);
     assert_eq!(how.plan("ExitPlanMode", &json!({})), None);
     assert_eq!(how.plan("ExitPlanMode", &json!({"plan": " "})), None);

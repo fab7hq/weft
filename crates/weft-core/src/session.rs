@@ -260,6 +260,9 @@ pub enum What {
     /// The person's yes to its plan, which is in Markdown.
     Plan {
         plan: String,
+        /// What else a yes to it allows.
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        also: serde_json::Map<String, Value>,
     },
     Permission {
         tool: String,
@@ -755,7 +758,7 @@ mod tests {
                 asks,
                 match &read.what {
                     What::Questions { questions } => questions[0].text.as_str(),
-                    What::Plan { plan } => plan.as_str(),
+                    What::Plan { plan, .. } => plan.as_str(),
                     What::Permission { command, .. } => command.as_deref().unwrap(),
                 }
             );
