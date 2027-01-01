@@ -11,6 +11,8 @@
 //! Every harness runs a command in a process session of its own, led by the
 //! shell that runs it. Once that shell is gone and something still runs in its
 //! session, the command left it there (`server &`), and no harness tells of it.
+//! Nor of one that took a session of its own (`setsid server &`), once the
+//! shell that started it is gone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +33,9 @@ pub(super) struct Seen {
     /// The harness, which leads a process session of its own.
     leader: Option<Process>,
     processes: Vec<Process>,
+    /// Those of them whose starter was gone at the last look while the harness
+    /// ran: the system gave them to a process of nobody's agent.
+    orphans: BTreeSet<u32>,
     /// The process sessions its processes led, and each process that may have
     /// led one: a shell is often gone before it is looked at.
     led: BTreeSet<u32>,
@@ -61,7 +66,7 @@ pub(super) struct Left {
     pub name: String,
     /// When the first of it that still runs began.
     pub began: Option<i64>,
-    /// The shell that ran it is gone: no harness knows of it.
+    /// What started it is gone: no harness knows of it.
     pub alone: bool,
     /// The process session that it was started from: a sandbox runs its
     /// command in one more.
@@ -87,6 +92,7 @@ impl Seen {
             file,
             leader: None,
             processes,
+            orphans: BTreeSet::new(),
             led: BTreeSet::new(),
             #[cfg(target_os = "macos")]
             near: Default::default(),
@@ -133,6 +139,10 @@ impl Seen {
         #[cfg(target_os = "macos")]
         self.nearest(&all);
         let of = |pid: u32| all.get(&pid).filter(|l| !l.zombie).map(|l| (pid, l.start.clone()));
+        let harness = self.leader.as_ref().map(|p| p.pid);
+        let runs = harness.is_some_and(|p| agents.contains(&p) && !all[&p].zombie);
+        let given = |p: &u32| runs && Some(*p) != harness && !agents.contains(&all[p].parent);
+        self.orphans = agents.iter().copied().filter(given).collect();
         let now: Vec<Process> =
             agents.into_iter().filter_map(of).map(|(pid, start)| Process { pid, start }).collect();
         if now != self.processes {
@@ -218,7 +228,7 @@ impl Seen {
                 session: *session,
                 name: name(&all)?,
                 began: members.first().and_then(|p| crate::process::began(&p.start)),
-                alone: !members.iter().any(|p| p.pid == *session),
+                alone: !members.iter().any(|p| p.pid == *session) || self.orphans.contains(session),
                 under: above(*session).filter(|up| sessions.contains_key(up)),
             })
         });

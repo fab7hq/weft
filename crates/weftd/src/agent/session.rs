@@ -575,6 +575,21 @@ sleep 608"#;
         harness.wait().unwrap();
     }
 
+    /// `setsid server &`: it leads a process session itself, and the shell that
+    /// started it is gone.
+    #[test]
+    fn a_command_that_took_a_session_of_its_own_is_told_of_too() {
+        let script = r#"/bin/sh -c '/usr/bin/perl -MPOSIX -e "POSIX::setsid(); exec @ARGV" /bin/sleep 609 &
+  sleep 2'
+sleep 600"#;
+        let (session, events, _dir) = started(script, "detached");
+        session.prompt("p1", "leave it", &[], false);
+        let Event::Began(one) = next(&events) else { panic!("not told") };
+        assert_eq!((one.name.as_str(), one.stops), ("sleep 609", true));
+        session.stop(&one.id);
+        assert_eq!(next(&events), Event::Over(one.id, Some(How::Stopped)));
+    }
+
     /// Its harness has no call that stops one command: its processes are ended.
     #[test]
     fn a_command_its_harness_cannot_stop_alone_is_stopped_by_its_processes() {
