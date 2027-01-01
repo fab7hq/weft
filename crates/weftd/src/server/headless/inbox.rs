@@ -149,6 +149,8 @@ impl Session {
             let works = m.sent.as_ref().is_some_and(|s| s.step != Step::Plan);
             process.prompt(&m.id, &m.whole(seen), &pictures, works);
             a.turn = Some(true);
+            // How the one before ended is no longer how it stands.
+            (a.error, a.stopped) = (None, None);
             a.came.clear();
             // They may be opened from the message at once.
             a.files.extend(m.files.iter().filter_map(|f| f.canonicalize().ok()));

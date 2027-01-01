@@ -2273,6 +2273,23 @@ fn a_message_goes_at_its_sign_and_one_without_a_sign_is_the_persons() {
     assert_eq!(said, 1, "handed over once");
 }
 
+/// How a turn was cut short is told until the next message goes.
+#[test]
+fn a_turn_cut_short_is_told_until_the_next_message_goes() {
+    let mut b = Bench::new(true);
+    b.start(None);
+    b.until("headless", Some(false));
+    b.say("die now");
+    b.until("ended", Some(false));
+    assert!(b.state["stopped"].is_i64(), "{}", b.state);
+    b.verb(SessionVerb::Resume).unwrap();
+    b.until("headless", Some(false));
+    assert!(b.state["stopped"].is_i64(), "still, with nothing said since: {}", b.state);
+    b.say("stay with me");
+    b.until("headless", Some(true));
+    assert_eq!((&b.state["stopped"], &b.state["error"]), (&Value::Null, &Value::Null));
+}
+
 #[test]
 fn a_message_its_app_refuses_in_a_turn_is_not_sent_and_goes_as_the_person_resends_it() {
     let mut b = Bench::new(true);
