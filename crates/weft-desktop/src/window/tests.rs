@@ -960,6 +960,57 @@ fn a_tab_that_gets_a_longer_name_stays_in_view_and_the_field_says_it_is_cut() {
     });
 }
 
+/// A tab's name has the pointer over it, and its press, its drag and its ✕
+/// are the tab's.
+#[test]
+fn a_tab_is_pressed_dragged_and_closed_by_the_pointer() {
+    windowed(|cx| {
+        let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+        let first = {
+            let mut g = shared.lock().unwrap();
+            let app = &mut g.app;
+            let first = app.active_tab().unwrap();
+            app.store.clients[0].panes.push(PaneView::new(101, "other".into()));
+            let tab = SavedPaneTab { project: first.project.clone(), pane: 101 };
+            app.ensure_tab_in_active_pane(tab);
+            g.dirty = true;
+            first.pane
+        };
+        let draw = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+        };
+        let order = || -> (Vec<u32>, usize) {
+            let g = shared.lock().unwrap();
+            let group = &g.app.state.panes.groups[0];
+            (group.tabs.iter().map(|t| t.pane).collect(), group.active_tab)
+        };
+        draw(cx);
+        assert_eq!(order(), (vec![first, 101], 1));
+        let tab = cx.debug_bounds("tab fix login").expect("the first tab");
+        let other = cx.debug_bounds("tab other").expect("the other tab");
+        cx.simulate_click(tab.center(), Default::default());
+        draw(cx);
+        assert_eq!(order().1, 0, "pressed on its name, it is in front");
+        cx.simulate_mouse_down(tab.center(), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(other.center(), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(
+            other.center() + point(px(2.), px(0.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        cx.simulate_mouse_up(other.center(), MouseButton::Left, Default::default());
+        draw(cx);
+        assert_eq!(order().0, [101, first], "dragged by its name, it moves");
+        let close = cx.debug_bounds("close other").expect("its ✕");
+        cx.simulate_click(close.center(), Default::default());
+        draw(cx);
+        assert_eq!(order().0, [first], "its ✕ closes it");
+    });
+}
+
 /// Settings in a window narrower than its page: the page gives way, and what
 /// is set in it stays in reach.
 #[test]
