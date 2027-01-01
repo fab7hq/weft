@@ -43,6 +43,12 @@ pub struct Painted {
 }
 
 impl Painted {
+    /// The words as they were painted.
+    #[cfg(test)]
+    pub fn said(&self) -> String {
+        self.lines.iter().map(|(_, line)| line.text.to_string()).collect::<Vec<_>>().join("\n")
+    }
+
     /// Where index `ix` is drawn, in window coordinates: its row's top left.
     fn position(&self, ix: usize) -> Option<Point<Pixels>> {
         let bounds = self.bounds?;
@@ -172,8 +178,15 @@ fn shape<V>(
     width: Option<Pixels>,
     window: &Window,
 ) -> Vec<(usize, WrappedLine)> {
-    let (text, runs) = runs(field, window);
+    let (mut text, mut runs) = runs(field, window);
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+    // What it says while it is empty ends in an ellipsis where there is no room.
+    if let Some(width) = width.filter(|_| field.text.is_empty()) {
+        let mut wrapper = window.text_system().line_wrapper(window.text_style().font(), font_size);
+        let (cut, cut_runs) =
+            wrapper.truncate_line(text, width, "…", &runs, ::gpui::TruncateFrom::End);
+        (text, runs) = (cut, cut_runs.into_owned());
+    }
     let wrap = match field.shape {
         // What it says while it is empty stays on its one line.
         Shape::Area if !field.text.is_empty() => width,

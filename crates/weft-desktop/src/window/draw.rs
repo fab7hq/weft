@@ -330,13 +330,19 @@ impl GpuiDesktopView {
     }
 
     /// The scroll of an element that keeps its child `at` in view: scrolled
-    /// to it when it first shows, whenever another is picked and whenever
-    /// the element's width changes, and left where the person scrolls it
-    /// otherwise. Also whether it was scrolled to it now.
-    pub(super) fn shown_scroll(&self, key: &str, at: usize) -> (ScrollHandle, bool) {
+    /// to it when it first shows, whenever another is picked, whenever the
+    /// one picked is `called` something else, as its size changes with it, and
+    /// whenever the element's width changes, and left where the person scrolls
+    /// it otherwise. Also whether it was scrolled to it now.
+    pub(super) fn shown_scroll(
+        &self,
+        key: &str,
+        at: usize,
+        called: Option<&str>,
+    ) -> (ScrollHandle, bool) {
         let mut scrolls = self.scrolls.borrow_mut();
         let (handle, shown) = scrolls.entry(key.to_string()).or_default();
-        let now = format!("{at} {:?}", handle.bounds().size.width);
+        let now = format!("{at} {called:?} {:?}", handle.bounds().size.width);
         let moved = shown.as_deref() != Some(now.as_str());
         if moved {
             handle.scroll_to_item(at);

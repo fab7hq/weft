@@ -434,7 +434,8 @@ impl GpuiDesktopView {
             stateful = stateful.overflow_y_scroll();
         }
         if let Some(at) = el.shows {
-            let (handle, moved) = self.shown_scroll(&id_str, at);
+            let called = el.children.get(at).and_then(|c| c.layer_name.as_deref());
+            let (handle, moved) = self.shown_scroll(&id_str, at, called);
             if moved && handle.bounds().size.width == px(0.0) {
                 Self::draw_again(path, cx);
             }

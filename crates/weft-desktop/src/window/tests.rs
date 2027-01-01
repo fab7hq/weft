@@ -904,6 +904,62 @@ fn a_tab_opened_from_a_page_over_the_panes_is_in_view_at_once() {
     });
 }
 
+/// An agent is called by its app until its first message names it: its tab,
+/// wider then, stays whole in view. The empty field ends in an ellipsis
+/// where its agent's name has no room.
+#[test]
+fn a_tab_that_gets_a_longer_name_stays_in_view_and_the_field_says_it_is_cut() {
+    windowed(|cx| {
+        let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+        cx.simulate_resize(size(px(960.0), px(640.0)));
+        let draw = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+        };
+        let named = |title: Option<&str>| {
+            let mut g = shared.lock().unwrap();
+            let front = g.app.active_tab().expect("the tab in front").pane;
+            let rows = &mut g.app.store.clients[0].sessions;
+            let row = rows.iter_mut().find(|r| r.pane == Some(front)).expect("its row");
+            row.title = title.map(String::from);
+            g.dirty = true;
+        };
+        named(None);
+        {
+            let mut g = shared.lock().unwrap();
+            let app = &mut g.app;
+            let root = app.store.clients[0].root.clone();
+            let tabs: Vec<SavedPaneTab> =
+                (101..=111).map(|pane| SavedPaneTab { project: root.clone(), pane }).collect();
+            for tab in &tabs {
+                let harness = format!("agent-{}", tab.pane);
+                app.store.clients[0].panes.push(PaneView::new(tab.pane, harness));
+            }
+            let group = &mut app.state.panes.groups[0];
+            group.active_tab = tabs.len();
+            group.tabs.splice(0..0, tabs);
+        }
+        draw(cx);
+        let long = "Bring the readme up to date with every change since May, ".repeat(4);
+        named(Some(&long));
+        draw(cx);
+        let label = {
+            let g = shared.lock().unwrap();
+            let strip = g.app.render().find_layer("tabs").expect("the tabs").clone();
+            strip.children.last().unwrap().layer_name.clone().unwrap()
+        };
+        assert!(label.contains("Bring the readme"), "{label}");
+        let tabs = cx.debug_bounds("tabs").expect("the strip");
+        let tab = cx.debug_bounds(Box::leak(label.into_boxed_str())).expect("the front tab");
+        assert!(tab.left() >= tabs.left() && tab.right() <= tabs.right(), "{tab:?} in {tabs:?}");
+        let said = view.read_with(cx, |v, _| v.painted.borrow().said());
+        assert!(said.starts_with("Message Bring the readme") && said.ends_with('…'), "{said}");
+        assert!(said.len() < long.len(), "{said}");
+    });
+}
+
 /// Settings in a window narrower than its page: the page gives way, and what
 /// is set in it stays in reach.
 #[test]
