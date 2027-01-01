@@ -99,6 +99,8 @@ pub(super) struct Agent {
     /// Its messages that did not arrive yet, and the file they are kept in.
     queue: Queue,
     kept: PathBuf,
+    /// The session it is kept open by there, whatever its messages.
+    open: Option<String>,
     /// Whether its harness names a message as it takes it.
     signs_at_once: bool,
     /// What it runs on once it runs: as its team's file says, or as the
@@ -227,6 +229,7 @@ impl Session {
         if let Some(state) = self.agent(at, pane).map(|a| json!(a.state())) {
             self.clients.broadcast(at, &Out::Session { state });
         }
+        self.keep_open(at, pane);
         self.record_agent(at, pane);
         self.account_has(at, pane);
         // The list moves only with what it is made from.
@@ -468,7 +471,12 @@ impl Session {
             return Answer::no_pane(pane);
         };
         match verb {
-            SessionVerb::Resume => self.resume(at, pane),
+            SessionVerb::Resume => {
+                if let Some(no) = self.runs_elsewhere(at, pane) {
+                    return no;
+                }
+                self.resume(at, pane)
+            }
             SessionVerb::End if a.running() => {
                 self.hand_over(at, pane, Next::Nothing);
                 self.team_step_stopped(at, pane, "the person ended its session");

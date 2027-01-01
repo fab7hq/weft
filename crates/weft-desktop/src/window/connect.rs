@@ -220,6 +220,9 @@ fn open_window(shared: &Arc<Mutex<SharedState>>, at: WindowBounds, cx: &mut App)
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(GpuiWindowBounds::Windowed(bounds)),
+            // Half of a laptop's screen: the list, and one conversation that
+            // can still be read.
+            window_min_size: Some(size(px(720.), px(480.))),
             app_id: Some(APP_ID.into()),
             ..Default::default()
         },

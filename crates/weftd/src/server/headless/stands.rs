@@ -46,6 +46,7 @@ impl Agent {
             error: None,
             stopped: None,
             queue: Queue::default(),
+            open: None,
             kept: inboxes.join(format!("{}.json", new_token()?)),
             signs_at_once: false,
             picks: Vec::new(),
@@ -63,9 +64,10 @@ impl Agent {
         })
     }
 
-    /// Keep its messages as they stand, or nothing when there are none.
+    /// Keep it and its messages as they stand, or nothing when it is not open
+    /// and has none.
     pub(super) fn keep(&self, project: &Path) -> std::io::Result<()> {
-        if self.queue.0.is_empty() {
+        if self.queue.0.is_empty() && self.open.is_none() {
             return match std::fs::remove_file(&self.kept) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -77,6 +79,7 @@ impl Agent {
             account: self.account.clone(),
             folder: self.folder.clone(),
             session: self.session.clone().filter(|_| self.begun),
+            pane: self.open.as_ref().map(|_| self.pane),
             messages: self.queue.clone(),
         };
         crate::kept::write(&self.kept, &serde_json::to_string(&kept)?)
@@ -350,7 +353,12 @@ impl Agent {
 
     /// A request, as clients are shown it.
     pub(super) fn asked(&self, id: u64, ask: &Ask) -> session::Ask {
+        let plan = match &ask.what {
+            What::Permission { tool, input } => self.how.plan(tool, input),
+            What::Questions(_) => None,
+        };
         let what = match &ask.what {
+            _ if let Some(plan) = plan => session::What::Plan { plan },
             What::Permission { tool, input } => {
                 let command = self.how.request.command(input).map(str::to_string);
                 let for_session = command.is_some();
@@ -358,7 +366,7 @@ impl Agent {
                 let of = command.as_ref();
                 let folder = of.and_then(|_| request.elsewhere(input, &self.folder));
                 let also = of.map(|_| request.also(input)).unwrap_or_default();
-                let (tool, input) = (tool.clone(), input.clone());
+                let (tool, input) = (person_calls(&self.how, tool), input.clone());
                 session::What::Permission { tool, input, command, folder, also, for_session }
             }
             What::Questions(questions) => session::What::Questions { questions: questions.clone() },
@@ -635,6 +643,10 @@ impl Agent {
     }
 }
 
+fn person_calls(how: &weft_core::headless::Headless, tool: &str) -> String {
+    how.tools.get(tool).cloned().unwrap_or_else(|| tool.to_string())
+}
+
 /// What a person calls a tool, and what this call of it is about.
 fn called(
     how: &weft_core::headless::Headless,
@@ -642,8 +654,7 @@ fn called(
     name: &str,
     input: &Value,
 ) -> (String, String) {
-    let tool = how.tools.get(name).cloned().unwrap_or_else(|| name.to_string());
-    (tool, crate::files::short(&first_line(input, &how.request), folder))
+    (person_calls(how, name), crate::files::short(&first_line(input, &how.request), folder))
 }
 
 /// The first line of what a tool was given: the command it runs, else its

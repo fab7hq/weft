@@ -326,6 +326,15 @@ impl Bench {
         }
     }
 
+    /// The same of an agent that is not the first.
+    fn other(&mut self, pane: u32, runs: &str, turn: Option<bool>) {
+        self.writer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let is = |s: &Value| s["runs"] == runs && s["turn"] == json!(turn);
+        while !self.readers.get(&u64::from(pane)).is_some_and(is) {
+            self.next();
+        }
+    }
+
     fn terminal(&mut self) {
         self.verb(SessionVerb::Terminal { rows: 24, cols: 80, light: false }).unwrap();
     }
@@ -516,6 +525,17 @@ fn a_tool_is_said_by_what_a_person_calls_it() {
     }
     assert_eq!(b.state["doing"]["tool"], json!("Shell"), "{}", b.state);
     std::fs::write(b.dir.path().join("end"), "").unwrap();
+
+    let mut b = Bench::made(true, |h| {
+        h.headless.tools.insert("rm".into(), "Remove".into());
+    });
+    b.start(None);
+    b.until("headless", Some(false));
+    b.say("ask first");
+    while b.state["asks"][0].is_null() {
+        b.next();
+    }
+    assert_eq!(b.state["asks"][0]["tool"], json!("Remove"), "{}", b.state);
 }
 
 /// An app that says what `harness` was recorded to say, each time once
@@ -2106,6 +2126,81 @@ fn an_ended_agent_is_resumed_by_its_session_and_never_held_twice() {
 }
 
 /// No hook runs here: its app's plugin may be missing.
+/// Each agent the person has open is there again, ended, in the next daemon,
+/// under the number its tab names, until the person closes it.
+#[test]
+fn an_open_agent_is_there_again_after_a_restart_until_it_is_closed() {
+    let mut b = Bench::new(true);
+    // Nothing is said in the first: there is nothing to go on with.
+    b.start(None);
+    b.until("headless", Some(false));
+    let pane = b.start(None);
+    b.other(pane, "headless", Some(false));
+    let verb = SessionVerb::Prompt { text: "hello".into(), step: None, files: vec![] };
+    b.call(Call::Session { pane, verb }).unwrap();
+    b.other(pane, "headless", Some(true));
+    b.other(pane, "headless", Some(false));
+    let session = b.readers[&u64::from(pane)]["session"].as_str().unwrap().to_string();
+    for _ in 0..2 {
+        (b, _) = b.restart();
+        let all = b.open()["sessions"].clone();
+        let of = |a: &Value| (a["pane"].clone(), a["runs"].clone(), a["session"].clone());
+        let all: Vec<_> = all.as_array().unwrap().iter().map(of).collect();
+        assert_eq!(all, [(json!(pane), json!("ended"), json!(session))]);
+    }
+    let next = b.start(None);
+    assert!(next > pane, "no other agent takes its number");
+
+    assert_eq!(b.start(Some(&session)), pane, "the same agent goes on");
+    b.other(pane, "headless", Some(false));
+    b.call(Call::CloseAgent { pane }).unwrap();
+    b.other(pane, "closed", None);
+    let (b, agent) = b.restart();
+    assert_eq!(agent, Value::Null, "closed, it stays closed");
+    let kept = std::fs::read_dir(b.dir.path().join("weft/inboxes")).unwrap();
+    assert_eq!(kept.count(), 0, "and nothing of it is kept");
+}
+
+/// What another program runs is not run here too, though its tab is.
+#[test]
+fn an_agent_kept_open_does_not_go_on_while_another_program_runs_its_session() {
+    use std::io::Write as _;
+    let mut b = Bench::new(true);
+    b.start(None);
+    b.until("headless", Some(false));
+    b.say("hello");
+    b.until("headless", Some(true));
+    b.until("headless", Some(false));
+    let (mut b, _) = b.restart();
+    // A process with a life of its own, as another terminal's is.
+    let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let sent = Sent {
+        harness: "app".into(),
+        hook: "h".into(),
+        session: "s1".into(),
+        workspace: Some(b.root.display().to_string()),
+        state: Some("working".into()),
+        pid: Some(other.id()),
+        pid_start: crate::process::life(other.id()).map(|l| l.start),
+        ..Default::default()
+    };
+    let mut to = UnixStream::connect(b.dir.path().join("s")).unwrap();
+    to.write_all(&Line::Event(Out::Signal(Box::new(sent))).encode()).unwrap();
+    while !matches!(b.next(), Line::Event(Out::Agents { .. })) {}
+    assert_eq!(b.verb(SessionVerb::Resume), Err("running".into()));
+    let start = |session: &str| Call::StartSession {
+        harness: "app".into(),
+        session: Some(session.into()),
+        folder: None,
+        account: None,
+    };
+    assert_eq!(b.call(start("s1")), Err("running".into()));
+    other.kill().unwrap();
+    other.wait().unwrap();
+    b.verb(SessionVerb::Resume).unwrap();
+    b.until("headless", Some(false));
+}
+
 #[test]
 fn a_session_no_hook_told_of_is_listed_after_its_agent_and_the_daemon_are_gone() {
     let mut b = Bench::new(true);
@@ -2116,7 +2211,9 @@ fn a_session_no_hook_told_of_is_listed_after_its_agent_and_the_daemon_are_gone()
     b.until("headless", Some(true));
     b.until("headless", Some(false));
     let (mut b, agent) = b.restart();
-    assert_eq!(agent, Value::Null, "no agent holds it");
+    assert_eq!(agent["runs"], "ended");
+    let pane = agent["pane"].as_u64().unwrap() as u32;
+    b.call(Call::CloseAgent { pane }).unwrap();
     let now = rows(&mut b);
     let of = |r: &Value| (r["id"].clone(), r["state"].clone(), r["resumable"].clone());
     let ended = [(json!("s1"), json!("ended"), json!(true))];
@@ -2221,7 +2318,7 @@ fn what_gave_no_sign_outlives_the_daemon_and_is_sent_only_by_the_person() {
     let id = b.first();
     b.act(&id, "delete").unwrap();
     let (_, agent) = b.restart();
-    assert_eq!(agent, Value::Null, "nothing of it is kept any more");
+    assert_eq!(agent["inbox"], json!([]), "nothing of it is kept any more");
 }
 
 #[test]

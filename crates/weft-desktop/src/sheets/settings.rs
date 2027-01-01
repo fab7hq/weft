@@ -92,7 +92,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
     let title = SECTIONS.iter().find(|(t, ..)| *t == tab).map_or("", |(_, _, key)| word(key));
     let shown = div()
         .layer(format!("settings section {title}"))
-        .w(600)
+        .self_stretch()
         .flex_col()
         .child(div().font_weight(600).font_size(17).text(title.to_string()))
         .child(body);
@@ -110,6 +110,8 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
             div()
                 .layer("settings shown")
                 .self_stretch()
+                .flex_1()
+                .style("max-width", "600px")
                 .flex_col()
                 .style("overflow-y", "auto")
                 .child(shown),
@@ -280,6 +282,11 @@ pub(super) fn group(name: impl Into<String>, act: Option<Element>) -> Element {
 
 /// One row: its name and what it does, then its controls; a line under it.
 pub(super) fn line_row(layer: impl Into<String>, label: &str, what: Option<&str>) -> Element {
+    row_of(layer, label_col(label, what))
+}
+
+/// One row around what names it; a line under it.
+pub(super) fn row_of(layer: impl Into<String>, named: Element) -> Element {
     div()
         .layer(layer)
         .self_stretch()
@@ -288,7 +295,7 @@ pub(super) fn line_row(layer: impl Into<String>, label: &str, what: Option<&str>
         .pad(10, 0)
         .items_center()
         .border_bottom(palette::LINE)
-        .child(label_col(label, what))
+        .child(named)
 }
 
 /// A link that acts: `+ Add`, Reset, Edit, Remove.

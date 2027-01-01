@@ -113,8 +113,8 @@ impl Message {
     }
 }
 
-/// What is kept on disk of a session while messages of its are here, for the
-/// weftd after this one.
+/// What is kept on disk of a session while the person has it open, or while
+/// messages of its are here, for the weftd after this one.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Kept {
     pub project: PathBuf,
@@ -124,6 +124,9 @@ pub struct Kept {
     pub account: String,
     pub folder: PathBuf,
     pub session: Option<String>,
+    /// The number of its agent while the person has it open: a tab names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<u32>,
     pub messages: Queue,
 }
 

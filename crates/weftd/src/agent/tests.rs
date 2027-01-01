@@ -1173,6 +1173,24 @@ fn a_harness_that_starts_on_its_own_default_is_set_to_the_persons_model() {
     assert_eq!(last["params"], json!({"sessionId": "s", "modelId": "two-high"}));
 }
 
+/// The protocol's answer to a change has all that can be set: an agent need
+/// not tell it again.
+#[test]
+fn a_model_is_in_effect_by_the_answer_to_its_change() {
+    for harness in ["grok", "antigravity"] {
+        let [opened, told, _] = models_of(harness);
+        let mut p = speaking(harness, "/w".into());
+        p.open();
+        runs_on(&mut p, &opened);
+        let asked = p.pick(&Pick::Model("two".into()))[0]["id"].clone();
+        let options = &told[0]["params"]["update"]["configOptions"];
+        let answer = json!({"id": asked, "result": {"configOptions": options}});
+        let (on, _) = runs_on(&mut p, &[answer]);
+        assert_eq!(on.expect(harness).model, "two", "{harness}");
+        assert!(runs_on(&mut p, &told).0.is_none(), "{harness}: told twice, said once");
+    }
+}
+
 #[test]
 fn a_refused_model_leaves_the_one_in_effect() {
     let mut p = speaking("grok", "/w".into());
@@ -1497,8 +1515,24 @@ fn a_plan_asked_for_by_a_request_beside_the_protocol_waits_for_the_persons_yes()
     let asks_it =
         matches!(&ask.what, What::Permission { tool, .. } if tool == "_x.ai/exit_plan_mode");
     assert!(asks_it, "{ask:?}");
+    let What::Permission { tool, input } = &ask.what else { unreachable!() };
+    // The fields that Grok keeps above a plan are no part of it.
+    assert_eq!(speaking_of("grok").plan(tool, input).as_deref(), Some("# The plan\n\nOne step."));
     assert_eq!(p.answer(&ask, &Answer::Allow)["result"], json!({"outcome": "approved"}));
     assert_eq!(p.answer(&ask, &Answer::Deny)["result"], json!({"outcome": "rejected"}));
+}
+
+/// Claude Code asks it as a permission for its tool, which has the plan. One
+/// that came with none is a permission as any other.
+#[test]
+fn a_plan_is_read_from_the_request_that_asks_for_its_yes() {
+    let how = speaking_of("claude-code");
+    let given = json!({"plan": "# The plan\n\n---\n\nOne step.\n"});
+    let plan = how.plan("ExitPlanMode", &given);
+    assert_eq!(plan.as_deref(), Some("# The plan\n\n---\n\nOne step."));
+    assert_eq!(how.plan("Write", &given), None);
+    assert_eq!(how.plan("ExitPlanMode", &json!({})), None);
+    assert_eq!(how.plan("ExitPlanMode", &json!({"plan": " "})), None);
 }
 
 /// The model's reasoning, as each protocol tells of it, is thinking: no

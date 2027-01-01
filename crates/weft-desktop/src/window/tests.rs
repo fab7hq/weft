@@ -891,6 +891,131 @@ fn a_tab_opened_from_a_page_over_the_panes_is_in_view_at_once() {
     });
 }
 
+/// Settings in a window narrower than its page: the page gives way, and what
+/// is set in it stays in reach.
+#[test]
+fn settings_fit_a_narrow_window() {
+    windowed(|cx| {
+        let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
+        {
+            let mut g = shared.lock().unwrap();
+            let tab = crate::action::SettingsTab::General;
+            g.app.places.push(crate::app::ActiveSheet::Settings { tab });
+            g.dirty = true;
+        }
+        for (wide, page) in [(720.0, None), (1400.0, Some(px(600.0)))] {
+            cx.simulate_resize(size(px(wide), px(480.0)));
+            for _ in 0..2 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            let shown = cx.debug_bounds("settings shown").expect("the page");
+            let nav = cx.debug_bounds("settings sections").expect("its list");
+            assert!(nav.left() >= px(0.0) && shown.right() <= px(wide), "{nav:?} {shown:?}");
+            assert!(page.is_none_or(|w| shown.size.width == w), "{shown:?}");
+        }
+    });
+}
+
+/// A split with less room than the name of the agent in front takes: the name
+/// gives way, and what is pressed beside it stays in reach.
+#[test]
+fn the_controls_over_a_split_stay_in_a_narrow_window() {
+    windowed(|cx| {
+        let (_tmp, shared, view, mut wire, cx) = opened_view(cx);
+        {
+            let mut g = shared.lock().unwrap();
+            start(&mut g.app, &mut wire, "claude");
+            g.app.dispatch(PaneAct::SplitRight(0));
+            g.app.state.settings.sidebar_open = true;
+            g.dirty = true;
+        }
+        cx.simulate_resize(size(px(600.0), px(480.0)));
+        for _ in 0..2 {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        let bar = cx.debug_bounds("split toolbar").expect("two panes");
+        let side = cx.debug_bounds("side pane button").expect("the side pane's button");
+        assert!(bar.right() <= px(600.0), "{bar:?}");
+        assert!(side.right() <= bar.right(), "{side:?} is in {bar:?}");
+    });
+}
+
+/// A command longer than a pane is wide: each choice is read to its end, so
+/// one is told from the other.
+#[test]
+fn a_choice_longer_than_the_pane_goes_on_below() {
+    windowed(|cx| {
+        let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
+        let command = "npm install --save-dev vitest happy-dom @testing-library/preact ".repeat(3);
+        let allow = weft_core::words::fill("request.once", &[("command", command.trim())]);
+        let allow: &'static str = format!("option {allow}").leak();
+        {
+            let mut g = shared.lock().unwrap();
+            let pane = start(&mut g.app, &mut wire, "claude");
+            let ask = serde_json::json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
+                              "command": command.trim(), "for_session": true}]);
+            let state = serde_json::json!({"pane": pane, "harness": "claude", "folder": "/work/weft",
+                               "runs": "headless", "turn": true, "asks": ask});
+            wire.event(weft_proto::Event::Session { state });
+            crate::app::tests::pumped(&mut g.app, |a| {
+                a.store.clients[0].agent(pane).is_some_and(|s| !s.asks.is_empty())
+            });
+            g.dirty = true;
+        }
+        let drawn = laid_out(cx, allow);
+        assert!(drawn.size.height > px(50.0), "it goes on below: {drawn:?}");
+    });
+}
+
+/// Two panes, one over the other: a press in the one behind brings it to the
+/// front, and the layout's menu opens under its button for either.
+#[test]
+fn a_press_in_a_pane_behind_brings_it_to_the_front() {
+    windowed(|cx| {
+        let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
+        {
+            let mut g = shared.lock().unwrap();
+            start(&mut g.app, &mut wire, "claude");
+            start(&mut g.app, &mut wire, "codex");
+            g.app.dispatch(PaneAct::SplitDown(0));
+            g.app.dispatch(PaneAct::ToggleLayoutMenu(1));
+            g.dirty = true;
+        }
+        let menu = laid_out(cx, "layout menu");
+        let button = cx.debug_bounds("layout button").expect("the layout's button");
+        assert!(menu.top() - button.bottom() < px(24.0), "{menu:?} is under {button:?}");
+        {
+            let mut g = shared.lock().unwrap();
+            g.app.dispatch(PaneAct::ToggleLayoutMenu(1));
+            assert_eq!(g.app.state.panes.focused_group, 1);
+            g.dirty = true;
+        }
+        let behind = laid_out(cx, "pane body 0");
+        press(cx, behind.center());
+        assert_eq!(shared.lock().unwrap().app.state.panes.focused_group, 0);
+    });
+}
+
+/// What was answered, with a command longer than the pane is wide, is read
+/// to its end.
+#[test]
+fn a_long_answer_kept_goes_on_below() {
+    windowed(|cx| {
+        let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
+        let key = talking(&shared, a_talk(), cx);
+        {
+            let mut g = shared.lock().unwrap();
+            let said = format!("You denied {}, 17:39", "npm install --save-dev vitest ".repeat(8));
+            g.app.talks.entry(key).or_default().answered.push((1, said));
+            g.dirty = true;
+        }
+        let kept = laid_out(cx, "answered");
+        assert!(kept.size.height > px(26.0), "it goes on below: {kept:?}");
+    });
+}
+
 /// Lay the window out at 960 by 640 and give `name`'s bounds.
 fn laid_out(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
     cx.simulate_resize(size(px(960.0), px(640.0)));

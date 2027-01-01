@@ -71,6 +71,9 @@ impl Session {
             }
             let holds = |a: &&Agent| a.harness == harness && a.session.as_ref() == Some(id);
             if let Some(pane) = project.roster.agents.iter().find(holds).map(|a| a.pane) {
+                if let Some(no) = self.runs_elsewhere(at, pane) {
+                    return Err(no);
+                }
                 self.resume(at, pane);
                 return Ok(pane);
             }
@@ -103,6 +106,17 @@ impl Session {
         self.acted_in(at);
         self.go(at, pane);
         Ok(pane)
+    }
+
+    /// One writer per session: one this agent held that another program runs
+    /// now is that program's.
+    pub(super) fn runs_elsewhere(&mut self, at: usize, pane: u32) -> Option<Answer> {
+        let ended = |a: &&mut Agent| matches!(a.runs, Runs::Ended);
+        let a = self.agent(at, pane).filter(ended)?;
+        let (harness, id) = (a.harness.clone(), a.session.clone()?);
+        self.tell_agents(at);
+        let runs = self.projects[at].roster.index.runs(&harness, &id);
+        runs.then(|| Answer::No("running", format!("{id} is running in another program")))
     }
 
     /// Start it again when it does not run: one still ending, once it is gone.
@@ -271,6 +285,13 @@ impl Session {
         // A session making a team, closed: the team stays as written, though
         // a message it never took keeps the session listed.
         self.making_exited(at, pane);
+        let root = self.projects[at].root.clone();
+        if let Some(a) = self.agent(at, pane)
+            && a.open.take().is_some()
+            && let Err(e) = a.keep(&root)
+        {
+            eprintln!("weft: a closed agent is still kept: {e}");
+        }
         if !empty {
             self.tell_agent(at, pane);
             return self.close_if_idle(at);

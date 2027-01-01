@@ -84,6 +84,9 @@ pub struct Headless {
     /// theirs, whatever they allow without asking.
     #[serde(default)]
     pub plan_ready: Option<String>,
+    /// Where that request has the plan itself, in Markdown.
+    #[serde(default)]
+    pub plan_text: Option<String>,
     /// Where its first answer names who is signed in, for a harness that says
     /// it there: a JSON pointer, null when nobody is.
     #[serde(default)]
@@ -289,6 +292,17 @@ pub enum Speaks {
 impl Headless {
     pub fn of(v: &Value) -> Option<Self> {
         serde_json::from_value(v.clone()).ok()
+    }
+
+    /// The plan this request asks the person's yes to, in Markdown, without
+    /// the fields its harness keeps above it. None for any other request, and
+    /// for one that has no plan in it.
+    pub fn plan(&self, tool: &str, input: &Value) -> Option<String> {
+        self.plan_ready.as_deref().filter(|ready| *ready == tool)?;
+        let text = input[self.plan_text.as_deref()?].as_str()?.trim();
+        let fields = text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n"));
+        let plan = fields.map_or(text, |(_, plan)| plan).trim();
+        (!plan.is_empty()).then(|| plan.to_string())
     }
 
     /// The words after the program for a session, a new one or `resume`; none

@@ -238,7 +238,7 @@ impl GpuiDesktopView {
             let child_path = format!("{path}/{idx}");
             d = d.child(self.build_gpui_element(child, text, child_is_row, &child_path, inner, cx));
         }
-        d = Self::takes_drops(d, el, cx);
+        d = Self::hears_presses(Self::takes_drops(d, el, cx), el, cx);
 
         // The button the keyboard is on: a ring around it, its place as it was.
         if el.marked {
@@ -403,6 +403,16 @@ impl GpuiDesktopView {
         d
     }
 
+    /// A box that hears a press anywhere in it, before what is pressed there.
+    fn hears_presses(d: Div, el: &Element, cx: &mut Context<Self>) -> Div {
+        let Some(action) = el.press_in.clone() else { return d };
+        d.capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+            if e.button == MouseButton::Left {
+                this.dispatch_action(action.clone(), window, cx);
+            }
+        }))
+    }
+
     /// A box the window keeps something of from frame to frame: a scroll, a
     /// button, a dragged tab or a sign.
     fn stateful(&self, d: Div, el: &Element, path: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -459,12 +469,15 @@ impl GpuiDesktopView {
             Some("tablist") => Role::TabList,
             Some("textbox") => Role::TextInput,
             None if el.action.is_none() => Role::Image,
+            _ if el.holds_presses() => Role::Group,
             _ => Role::Button,
         };
         d = d.aria_label(said).role(role);
         if let Some(on) = el.aria_selected {
             d = match role {
-                Role::RadioButton | Role::Switch => d.aria_toggled(on.into()),
+                // Some select it, and some press it.
+                Role::RadioButton => d.aria_toggled(on.into()).aria_selected(on),
+                Role::Switch => d.aria_toggled(on.into()),
                 _ => d.aria_selected(on),
             };
         }

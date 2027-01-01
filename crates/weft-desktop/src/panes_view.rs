@@ -198,9 +198,13 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
             }
         };
 
-    container = container.child(grid);
-
-    container.children(props.foot.clone())
+    container = container.child(grid).children(props.foot.clone());
+    // Split, the controls stand in the bar over every pane.
+    if split && let Some(group) = props.panes.groups.get(focused_idx) {
+        let front = Pane { props, at: focused_idx, group, split };
+        container = container.style("position", "relative").children(under_controls(&front));
+    }
+    container
 }
 
 /// The session of a tab's agent.
@@ -287,17 +291,19 @@ fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup)
     let focused = tab
         .map(|t| tab_label(props, t))
         .map(|(label, _, turbo)| if turbo { format!("{label} ⚡") } else { label });
-    let mut info = div()
-        .flex_row()
-        .gap(6)
-        .font_mono()
-        .font_size(11)
-        .color(palette::MUTED)
-        .child(span(words::fill("panes.n", &[("n", &props.panes.groups.len().to_string())])));
+    // In a narrow window the name gives way: the controls stay in reach.
+    let mut info =
+        div().flex_1().flex_row().gap(6).font_mono().font_size(11).color(palette::MUTED).child(
+            span(words::fill("panes.n", &[("n", &props.panes.groups.len().to_string())]))
+                .shrink_0(),
+        );
     if let Some(f) = focused {
-        info = info
-            .child(span(words::word("panes.active")))
-            .child(span(f).color(palette::BLUE_BORDER).font_weight(600));
+        info = info.child(span(words::word("panes.active")).shrink_0()).child(
+            crate::tree_view::line(f)
+                .style("min-width", "0")
+                .color(palette::BLUE_BORDER)
+                .font_weight(600),
+        );
     }
     div()
         .layer("split toolbar")
@@ -313,6 +319,7 @@ fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup)
         .child(info)
         .child(
             div()
+                .shrink_0()
                 .flex_row()
                 .gap(8)
                 .items_center()
@@ -346,7 +353,7 @@ impl Pane<'_, '_> {
 
 /// A pane: its tabs, its agent under them, and the menu open over it.
 fn render_pane_group(pane: &Pane) -> Element {
-    let (props, at) = (pane.props, pane.at);
+    let at = pane.at;
     let mut pane_col = div()
         .layer(format!("pane group {at}"))
         .flex_1()
@@ -356,9 +363,19 @@ fn render_pane_group(pane: &Pane) -> Element {
         .style("position", "relative")
         .child(tab_strip(pane))
         .child(with_drop_zones(pane, with_making(pane, pane_body(pane))));
+    if !pane.split {
+        pane_col = pane_col.children(under_controls(pane));
+    }
+    pane_col
+}
 
+/// What is open under a pane's controls: the layout menu, and what its
+/// terminal waits for.
+fn under_controls(pane: &Pane) -> Vec<Element> {
+    let (props, at) = (pane.props, pane.at);
+    let mut open = Vec::new();
     if props.layout_menu_pane == Some(at) {
-        pane_col = pane_col.child(render_layout_menu(at));
+        open.push(render_layout_menu(at));
     }
     let waits = pane.front().filter(|_| props.terminal_waits == Some(at));
     if let Some((client, s)) = waits.and_then(|t| agent_of(props, t))
@@ -366,10 +383,9 @@ fn render_pane_group(pane: &Pane) -> Element {
     {
         // Under its button, which the two others stand after.
         let right = 12 + crate::side::button_width(s) + 8 + 45 + 8;
-        pane_col = pane_col.child(crate::side::terminal_waits(at, said, right));
+        open.push(crate::side::terminal_waits(at, said, right));
     }
-
-    pane_col
+    open
 }
 
 /// A pane's tabs, and its controls when it stands alone.
@@ -545,7 +561,12 @@ fn drop_zone(name: &str, target: DropTarget, [top, left, right, bottom]: [&str; 
 /// A dragged tab drops into this pane, or splits it right or down.
 fn with_drop_zones(pane: &Pane, body: Element) -> Element {
     let at = pane.at;
-    div()
+    let mut area = div();
+    // A press in a pane behind brings it to the front.
+    if !pane.focused() {
+        area = area.on_press_in(PaneAct::Focus(at));
+    }
+    area.layer(format!("pane body {at}"))
         .flex_1()
         .self_stretch()
         .flex_col()

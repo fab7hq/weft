@@ -142,6 +142,8 @@ pub struct Element {
     pub action: Option<Action>,
     /// What a right click asks for, as a menu at the pointer.
     pub menu: Option<Action>,
+    /// What a press anywhere in it does first, before what is pressed there.
+    pub press_in: Option<Action>,
     /// A scroll: what scrolling up past its top asks for. Its children
     /// named by `id` keep their place when more goes in above them.
     pub at_top: Option<Action>,
@@ -209,6 +211,7 @@ pub fn div() -> Element {
         text: None,
         action: None,
         menu: None,
+        press_in: None,
         at_top: None,
         shows: None,
         ends: None,
@@ -360,10 +363,20 @@ impl Element {
     }
 
     /// What a screen reader calls it: its name, or for something to press
-    /// without one, the words on it.
+    /// without one, the words on it, less those of what is pressed inside it.
     pub fn said(&self) -> Option<String> {
-        let words = || Some(self.all_text()).filter(|t| !t.trim().is_empty());
+        let words = || {
+            let mut out = String::new();
+            self.collect_text(&mut out, &|e: &Element| e.action.is_none());
+            Some(out).filter(|t| !t.trim().is_empty())
+        };
         self.aria_label.clone().or_else(|| self.action.as_ref().and_then(|_| words()))
+    }
+
+    /// Whether something inside it is pressed on its own, as a row's menu is.
+    /// A screen reader takes a button for one thing, with nothing in it.
+    pub fn holds_presses(&self) -> bool {
+        self.children.iter().any(|c| c.action.is_some() || c.holds_presses())
     }
 
     pub fn layer(mut self, name: impl Into<String>) -> Self {
@@ -560,6 +573,12 @@ impl Element {
         self
     }
 
+    /// A press anywhere in it does this first, then what is pressed does its own.
+    pub fn on_press_in(mut self, action: impl Into<Action>) -> Self {
+        self.press_in = Some(action.into());
+        self
+    }
+
     /// A click on words that can be picked: done as the pointer is let go, if
     /// it picked nothing.
     pub fn on_release(mut self, action: impl Into<Action>) -> Self {
@@ -656,19 +675,19 @@ impl Element {
     /// Collect all visible text in pre-order traversal.
     pub fn all_text(&self) -> String {
         let mut out = String::new();
-        self.collect_text(&mut out);
+        self.collect_text(&mut out, &|_| true);
         out
     }
 
-    fn collect_text(&self, out: &mut String) {
+    fn collect_text(&self, out: &mut String, reads: &dyn Fn(&Element) -> bool) {
         if let Some(t) = &self.text {
             if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
                 out.push(' ');
             }
             out.push_str(t);
         }
-        for c in &self.children {
-            c.collect_text(out);
+        for c in self.children.iter().filter(|c| reads(c)) {
+            c.collect_text(out, reads);
         }
     }
 }
@@ -693,6 +712,18 @@ mod tests {
         assert!(div().aria_label("Weft").is_sign());
         assert!(!div().role("radiogroup").aria_label("Appearance").is_sign());
         assert!(!div().role("button").is_sign(), "no name");
+    }
+
+    /// A row that is pressed and has a button in it: each is reached.
+    #[test]
+    fn a_row_says_its_own_words_and_that_it_holds_a_button() {
+        use crate::gpui::div;
+        let press = || crate::action::WindowAct::ClosePopovers;
+        let plus = div().aria_label("Start an agent").text("+").on_click(press());
+        let row = div().on_click(press()).child(div().text("weft")).child(div().child(plus));
+        assert_eq!(row.said().as_deref(), Some("weft"));
+        assert!(row.holds_presses());
+        assert!(!div().on_click(press()).child(div().text("weft")).holds_presses());
     }
 
     #[test]

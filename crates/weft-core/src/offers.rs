@@ -187,10 +187,7 @@ pub fn work_detail(
     if let Some(s) = session.as_ref().filter(|s| s.state == crate::sessions::State::Running)
         && let Some(t) = s.turn
     {
-        aside.push(match t {
-            crate::turns::Turn::Waiting => format!("{} {}", s.harness, t.plain()),
-            _ => format!("{} is {}", s.harness, t.plain()),
-        });
+        aside.push(format!("{} is {}", s.harness, t.plain()));
     }
     let mut lines = Vec::new();
     match source {

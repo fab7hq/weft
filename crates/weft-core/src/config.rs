@@ -22,7 +22,7 @@ pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval
 
 # name = "Studio"              # what Weft and your devices call this machine:
 #                              # its system's own name unless set
-# notify = false               # no notification when an agent needs you
+# notify = false               # no notification when an agent asks
 # turbo = true                 # agents run with every permission granted and no
 #                              # question asked: each harness's `turbo` flag, from
 #                              # its Weft harness file, which says what else it drops.
@@ -119,7 +119,7 @@ pub struct Config {
     pub ignored: Vec<String>,
     /// The files this one replaced, found beside it and not read.
     pub leftover: Vec<String>,
-    /// `notify = false`: no terminal notification when an agent needs you.
+    /// `notify = false`: no terminal notification when an agent asks.
     quiet: bool,
     /// `name = "…"`: what Weft and the person's devices call this machine.
     name: Option<String>,

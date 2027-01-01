@@ -774,6 +774,32 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
     assert_eq!(mine(&app), 1, "its record has it");
 }
 
+/// Two messages a moment apart: the record has the first, and the second waits
+/// for its turn. The first is not taken for it, and it stays shown.
+#[test]
+fn a_message_sent_right_after_another_shows_while_it_waits_for_its_turn() {
+    let at = 1_700_000_000_000_i64;
+    let sending = json!([{"id": "b", "text": "and the tests", "at": at + 900, "state": "handed"}]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "sending": sending})));
+    let page = |app: &mut WeftDesktopApp, said: &[(i64, &str)]| {
+        let item = |(n, (at, t)): (usize, &(i64, &str))| json!({"id": format!("{n}.0"), "kind": "person", "at": at, "text": t});
+        let items: Vec<_> = said.iter().enumerate().map(item).collect();
+        let page = json!({"conversation": {"before": null, "after": "99", "items": items}});
+        let then = crate::daemon::Then::Conversation { pane: 7 };
+        app.take_answer(
+            &weft(),
+            crate::daemon::Answered { then, act: None, answer: Ok(page), code: String::new() },
+        );
+        app.render().all_text().matches("and the tests").count()
+    };
+    assert_eq!(page(&mut app, &[(at, "fix it")]), 1, "on its way");
+    told(&mut app, &mut wire, with(json!({"turn": true})));
+    assert_eq!(page(&mut app, &[(at, "fix it")]), 1, "taken, and not in the record yet");
+    // The app's clock is a little behind.
+    assert_eq!(page(&mut app, &[(at, "fix it"), (at + 600, "and the tests")]), 1);
+    assert!(app.store.clients[0].view(7).unwrap().landed.is_empty(), "the record has it");
+}
+
 /// A long stretch of work after a message: the newest page starts after it,
 /// and an older one has it. It is not shown again under what came since.
 #[test]

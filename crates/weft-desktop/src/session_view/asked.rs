@@ -137,6 +137,10 @@ fn asked(
                 }
                 (title, body)
             }
+            What::Plan { plan } => {
+                let title = fill("request.plan", &[("harness", h), ("project", name)]);
+                (title, vec![crate::markdown_view::message(plan).layer("request plan")])
+            }
             What::Permission { tool, input, .. } => {
                 let with = [("harness", h.as_str()), ("tool", tool), ("project", name)];
                 (fill("request.use", &with), vec![code(&input_said(input))])
@@ -157,7 +161,7 @@ fn choices(project: &Path, s: &Session, a: &Answering, ask: &Ask, focus: Focus) 
     let mut body = Vec::new();
     let command = match &ask.what {
         What::Permission { command, .. } => command.as_deref(),
-        What::Questions { .. } => None,
+        What::Questions { .. } | What::Plan { .. } => None,
     };
     for (part, c) in chooses(ask, &s.harness).into_iter().enumerate() {
         body.extend(c.text.clone().map(|t| line(t).font_weight(500)));
@@ -259,9 +263,14 @@ pub(super) fn option(
         .style("flex-wrap", "wrap")
         .style("gap", "12px")
         .style("min-width", "0")
-        .child(rich(label, mono.into_iter().collect()).font_weight(if on { 600 } else { 500 }));
+        .child(
+            rich(label, mono.into_iter().collect())
+                .font_weight(if on { 600 } else { 500 })
+                .style("max-width", "100%"),
+        );
     if !about.is_empty() {
-        said = said.child(div().color(palette::MUTED).text(about.to_string()));
+        let about = div().color(palette::MUTED).text(about.to_string());
+        said = said.child(about.style("max-width", "100%"));
     }
     let row = div()
         .layer(format!("option {label}"))

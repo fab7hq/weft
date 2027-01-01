@@ -189,7 +189,8 @@ impl Acp {
                 events.extend(self.can_set(&result["configOptions"]));
                 Heard { events, send: self.begin_on_own(&result["models"]) }
             }
-            _ => Heard::default(),
+            // A change answers with all that can be set, as it is now.
+            _ => self.can_set(&result["configOptions"]).into(),
         }
     }
 

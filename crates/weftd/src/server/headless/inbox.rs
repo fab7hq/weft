@@ -30,15 +30,22 @@ impl Session {
         crate::sent::clear(&self.config.with_file_name("files"), &needed, before);
     }
 
-    /// The agents of this project whose messages an earlier weftd left here:
-    /// they do not run, and nothing is sent by itself.
+    /// The agents of this project that the person had open in an earlier weftd,
+    /// each with its number, and those it left messages of: they do not run,
+    /// and nothing is sent by itself.
     pub(in crate::server) fn read_inboxes(&mut self, at: usize) {
         let dir = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
         let steps = crate::server::weave::kept_steps(&project.root);
-        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        let files = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path());
+        let read = |file: PathBuf| {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
-            let Ok(mut kept) = serde_json::from_str::<Kept>(&text) else { continue };
+            Some((file, serde_json::from_str::<Kept>(&text).ok()?))
+        };
+        let mut all: Vec<(PathBuf, Kept)> = files.filter_map(read).collect();
+        // Those with a number first: the others come after them.
+        all.sort_by_key(|(_, kept)| (kept.pane.is_none(), kept.pane));
+        for (file, mut kept) in all {
             let here = project
                 .known
                 .harnesses
@@ -51,23 +58,43 @@ impl Session {
             }
             // A team's next lead is told its mail again: only steps wait here.
             kept.messages.0.retain(|m| !m.team || steps.contains(&m.id));
-            if kept.messages.0.is_empty() {
+            if kept.messages.0.is_empty() && kept.pane.is_none() {
                 let _ = std::fs::remove_file(&file);
                 continue;
             }
-            let pane = project.roster.next_pane;
+            let pane = kept.pane.unwrap_or(0).max(project.roster.next_pane);
             let agent = Agent::new(pane, harness, kept.folder, kept.session, &dir);
             let Some(mut agent) = agent else { continue };
+            agent.open = agent.session.clone().filter(|_| kept.pane.is_some());
             (agent.queue, agent.kept) = (kept.messages, file);
             agent.named = self.accounts.all.shown(&agent.harness, &kept.account);
             agent.account = kept.account;
             agent.stops_taking();
             agent.woken = self.own.woken(&agent.harness, agent.session.as_deref());
-            project.roster.next_pane += 1;
+            project.roster.next_pane = pane + 1;
             project.roster.agents.push(agent);
         }
         let panes: Vec<u32> = self.projects[at].roster.agents.iter().map(|a| a.pane).collect();
         panes.into_iter().for_each(|pane| self.count_for_eval(at, pane));
+    }
+
+    /// Keep an agent of the person's from when its session holds something, so
+    /// that it is here again, ended, in the weftd after this one. A team's
+    /// starts again with its team, and an Eval's reader with its Eval.
+    pub(super) fn keep_open(&mut self, at: usize, pane: u32) {
+        let p = &mut self.projects[at];
+        let teams = crate::server::weave::team_panes(p).contains(&pane);
+        let Some(a) = p.roster.agents.iter_mut().find(|a| a.pane == pane) else { return };
+        let own = !teams && a.judge.is_none() && a.begun;
+        let open = a.session.clone().filter(|id| own && !p.teams.sessions.contains(id));
+        // One the person closed stays for its messages alone.
+        if a.open == open || open.is_some() && !a.running() {
+            return;
+        }
+        a.open = open;
+        if let Err(e) = a.keep(&p.root) {
+            eprintln!("weft: an agent is not kept open: {e}");
+        }
     }
 
     /// Keep an agent's messages as they stand, and say how it stands.

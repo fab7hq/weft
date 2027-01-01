@@ -461,20 +461,22 @@ pub(crate) fn coming<'a>(
 }
 
 /// How many of what its agent took a conversation has: what is the person's in
-/// it since the first of these, whose app's clock may be a little before
-/// weftd's. One without times has those that its last ones are, by their words.
+/// it since the first of these. Its app's clock may be a little before weftd's:
+/// what it has from just before is the first of these only in the same words,
+/// or it is the message before it. One without times has those that its last ones are, by their words.
 fn shown(items: &[Item], took: &[&Message]) -> usize {
     let Some(first) = took.first() else { return 0 };
     let persons: Vec<&Item> = items.iter().filter(|i| i.kind == Kind::Person).collect();
     let most = persons.len().min(took.len());
-    if persons.iter().all(|i| i.at.is_some()) {
-        let since = persons.iter().filter(|i| i.at.is_some_and(|at| at >= first.at - 2_000));
-        return since.count().min(most);
-    }
     // `/plan` and the like may be kept without the command.
     let is = |(i, m): (&&Item, &&Message)| {
         i.text.as_deref().is_some_and(|t| m.text.trim().ends_with(t.trim()))
     };
+    if persons.iter().all(|i| i.at.is_some()) {
+        let near = |i: &&Item| i.at.is_some_and(|at| at >= first.at - 2_000);
+        let before = |i: &&Item| i.at.is_some_and(|at| at < first.at) && !is((i, first));
+        return persons.into_iter().filter(near).skip_while(before).count().min(most);
+    }
     let last = |n: &usize| persons[persons.len() - n..].iter().zip(took).all(is);
     (1..=most).rev().find(last).unwrap_or(0)
 }

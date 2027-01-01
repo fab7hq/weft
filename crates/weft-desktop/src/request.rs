@@ -46,6 +46,12 @@ pub struct Choose {
 
 pub fn chooses(ask: &Ask, harness: &str) -> Vec<Choose> {
     match &ask.what {
+        What::Plan { .. } => {
+            let options = ["request.plan_yes", "request.plan_no"];
+            let options = options.map(|o| (word(o).to_string(), String::new())).into();
+            let own = fill("request.plan_change", &[("harness", harness)]);
+            vec![Choose { text: None, options, many: false, own }]
+        }
         What::Permission { command, folder, also, for_session, .. } => {
             let more = folder.is_some() || !also.is_empty();
             let say = |key: &str| match command {
@@ -120,7 +126,7 @@ impl Answering {
         let parts = chooses(ask, &s.harness);
         let words =
             |at: usize| Some(self.own.get(at)?.text().trim().to_string()).filter(|w| !w.is_empty());
-        if let What::Permission { .. } = &ask.what {
+        if !matches!(ask.what, What::Questions { .. }) {
             let last = parts[0].options.len() - 1;
             let picked = self.picked[0].first().copied();
             let words = words(0).filter(|_| picked.is_none_or(|p| p == last));
@@ -147,7 +153,14 @@ impl Answering {
     pub fn kept(&self, s: &Session, verb: &SessionVerb, clock: &str) -> Option<String> {
         let SessionVerb::Answer { ask, allow, for_session, .. } = verb else { return None };
         let ask = s.asks.iter().find(|a| a.id == *ask)?;
-        let What::Permission { tool, command, .. } = &ask.what else { return None };
+        let (tool, command) = match &ask.what {
+            What::Questions { .. } => return None,
+            What::Plan { .. } => {
+                let key = if *allow { "request.plan_approved" } else { "request.plan_not_yet" };
+                return Some(fill(key, &[("at", clock)]));
+            }
+            What::Permission { tool, command, .. } => (tool, command),
+        };
         let key = match (allow, for_session) {
             (true, true) => "request.allowed_session",
             (true, false) => "request.allowed_once",
@@ -209,6 +222,26 @@ mod tests {
         assert_eq!(a.answer(&s), Some((yes(false, false), words)));
         a.choose(0, 0, false);
         assert_eq!(a.answer(&s), Some((yes(true, false), None)), "the last choice holds");
+    }
+
+    #[test]
+    fn a_plan_is_approved_or_not_yet_or_told_what_to_change() {
+        let s = session(json!([{"id": 4, "child": null, "plan": "# The plan"}]));
+        assert_eq!(s.asks_for().as_deref(), Some("has a plan"));
+        assert_eq!(s.question("Claude Code").as_deref(), Some("Has a plan"));
+        assert_eq!(s.now("Claude Code"), None, "its card says it");
+        let mut a = Answering::of(&s).unwrap();
+        a.choose(0, 0, false);
+        assert_eq!(a.answer(&s), Some((yes(true, false), None)));
+        let kept = |a: &Answering| a.kept(&s, &a.answer(&s).unwrap().0, "11:31");
+        assert_eq!(kept(&a).as_deref(), Some("You approved the plan, 11:31"));
+        a.choose(0, 1, false);
+        assert_eq!(a.answer(&s), Some((yes(false, false), None)));
+        assert_eq!(kept(&a).as_deref(), Some("You said not yet to the plan, 11:31"));
+        a.own[0].set_text("Keep the old timer");
+        a.wrote(0, false);
+        let words = Some("Keep the old timer".to_string());
+        assert_eq!(a.answer(&s), Some((yes(false, false), words)));
     }
 
     #[test]

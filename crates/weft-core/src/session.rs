@@ -257,6 +257,10 @@ pub enum What {
     Questions {
         questions: Vec<Question>,
     },
+    /// The person's yes to its plan, which is in Markdown.
+    Plan {
+        plan: String,
+    },
     Permission {
         tool: String,
         input: Value,
@@ -389,6 +393,7 @@ impl Session {
             Some(What::Permission { command: Some(c), .. }) => {
                 fill("session.asks_run", &[("command", c.lines().next().unwrap_or_default())])
             }
+            Some(What::Plan { .. }) => word("session.has_plan").into(),
             Some(What::Permission { tool, .. }) => fill("session.asks_use", &[("tool", tool)]),
             Some(What::Questions { questions }) => match questions.first() {
                 Some(q) => fill("session.asks_this", &[("question", &q.text)]),
@@ -411,6 +416,7 @@ impl Session {
             Some(What::Permission { command: Some(c), .. }) => {
                 fill("notice.asks_run", &[("command", &first(c))])
             }
+            Some(What::Plan { .. }) => word("notice.has_plan").into(),
             Some(What::Permission { tool, .. }) => fill("notice.asks_use", &[("tool", tool)]),
             Some(What::Questions { questions }) => match questions.first() {
                 Some(q) => first(&q.text),
@@ -424,6 +430,7 @@ impl Session {
     /// What its first request asks for, as a list says it.
     fn asks_what(&self) -> &'static str {
         match self.asks.first().map(|a| &a.what) {
+            Some(What::Plan { .. }) => "session.has_plan",
             Some(What::Permission { .. }) => "session.asks_permission",
             _ => "session.asks_question",
         }
@@ -454,6 +461,11 @@ impl Session {
             return Some(Now { code: Some(first), ..line(Mark::Needs, said) });
         }
         if self.needs_you() {
+            // A plan stands right under it, and its title says the same.
+            let plan = matches!(self.asks.first().map(|a| &a.what), Some(What::Plan { .. }));
+            if plan && !self.signed_out {
+                return None;
+            }
             return Some(line(Mark::Needs, upper_first(&self.asks_for()?)));
         }
         if self.runs != Runs::Headless || (self.turn != Some(true) && !self.delegates()) {
@@ -735,6 +747,7 @@ mod tests {
                 {"text": "Which?", "options": [{"label": "Teal", "about": ""}], "many": false}]}),
                 "Which?",
             ),
+            (json!({"id": 3, "child": null, "plan": "One step."}), "One step."),
         ] {
             let read: Ask = serde_json::from_value(ask.clone()).unwrap();
             assert_eq!(serde_json::to_value(&read).unwrap(), ask);
@@ -742,6 +755,7 @@ mod tests {
                 asks,
                 match &read.what {
                     What::Questions { questions } => questions[0].text.as_str(),
+                    What::Plan { plan } => plan.as_str(),
                     What::Permission { command, .. } => command.as_deref().unwrap(),
                 }
             );

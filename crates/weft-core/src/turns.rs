@@ -46,7 +46,7 @@ impl Turn {
         match self {
             Turn::Ready => "ready",
             Turn::Working => "working",
-            Turn::Waiting => "needs you",
+            Turn::Waiting => "waiting for your answer",
             Turn::TurnEnded => "turn ended",
             Turn::Ended => "ended",
         }

@@ -5,7 +5,7 @@ use serde_json::Value;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use super::settings::{group, line_row, link};
+use super::settings::{group, link, row_of};
 use crate::action::{Focus, SheetAct};
 use crate::daemon::Then;
 use crate::gpui::{Element, div, input_el, palette};
@@ -66,11 +66,6 @@ fn layer_of(props: &SheetProps) -> Value {
         .map_or(Value::Null, |c| c["machine"]["ringframe"].clone())
 }
 
-/// One row: its name, what it is, and its controls; a line under it.
-fn line(layer: impl Into<String>, label: &str, what: &str) -> Element {
-    line_row(layer, label, (!what.is_empty()).then_some(what))
-}
-
 /// While reading, Eval never: the machine's list, else RingFrame's own, each
 /// with Remove; `+ Add` types one.
 pub(super) fn eval_never(props: &SheetProps) -> Element {
@@ -97,8 +92,9 @@ pub(super) fn eval_never(props: &SheetProps) -> Element {
         )));
     }
     for (i, rule) in listed.iter().flatten().enumerate() {
+        let said = crate::markdown_view::inline(rule.as_str().unwrap_or_default());
         el = el.child(
-            line(format!("deny {i}"), rule.as_str().unwrap_or_default(), "")
+            row_of(format!("deny {i}"), div().flex_1().flex_col().child(said.font_size(14)))
                 .children(shipped.then(|| {
                     div()
                         .font_mono()

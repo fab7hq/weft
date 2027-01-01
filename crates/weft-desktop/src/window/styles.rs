@@ -95,6 +95,7 @@ fn sizing(d: Div, k: &str, v: &str) -> std::result::Result<Div, Div> {
             Some(n) => d.min_h(px(n)),
             None => d,
         },
+        "max-width" if v == "100%" => d.max_w_full(),
         "max-width" => match n {
             Some(n) => d.max_w(px(n)),
             None => d,
