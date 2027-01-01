@@ -494,6 +494,9 @@ wait"#;
         let pids = its_commands(&session, &events);
         session.child.kill().unwrap();
         session.child.wait().unwrap();
+        // Nor does anything of it look again.
+        let seen = session.seen.clone();
+        let _gone = seen.lock().unwrap();
         #[expect(clippy::mem_forget, reason = "as after a crash: nothing is dropped")]
         std::mem::forget(session);
         let kept = dir.path().join("agents");
@@ -511,13 +514,16 @@ wait"#;
 
     #[test]
     fn what_a_killed_harness_started_is_ended_with_its_session() {
-        let (mut session, events, _dir) = started(COMMANDS, "orphans");
+        let (mut session, events, dir) = started(COMMANDS, "orphans");
         let pids = its_commands(&session, &events);
         session.child.kill().unwrap();
         assert_eq!(next(&events), Event::Gone(String::new()));
         assert!(pids.iter().all(|p| running(*p)), "the harness alone was killed");
         session.end();
         assert!(!pids.iter().any(|p| running(*p)), "{pids:?} still run");
+        // Weft looks once more, and finds nothing to keep.
+        std::thread::sleep(LOOK * 2);
+        assert_eq!(std::fs::read_dir(dir.path().join("agents")).unwrap().count(), 0);
     }
 
     /// As harnesses run a command: a shell in a process session of its own. One

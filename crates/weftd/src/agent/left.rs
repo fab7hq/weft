@@ -300,6 +300,7 @@ impl Seen {
         left.extend(pids().into_iter().filter(marked));
         crate::pane::end_now(&left.into_iter().collect::<Vec<_>>());
         let _ = std::fs::remove_file(&self.file);
+        self.processes.clear();
     }
 }
 
