@@ -182,25 +182,11 @@ pub(super) fn person(
 /// The whole message as its app wrote it, to the clipboard: on the message
 /// under the pointer, no taller than the line it stands on.
 pub(super) fn copy_sign(text: &str, files: &crate::files::Files) -> Element {
-    let (sign, said, ink) = match files.copied.as_deref() == Some(text) {
-        true => (crate::icons::Icon::Check, "copied", palette::TEAL),
-        false => (crate::icons::Icon::Copy, "copy", palette::MUTED),
-    };
     div().layer("copy place").style("position", "relative").w(26).h(14).shrink_0().on_point().child(
-        div()
-            .layer("btn Copy")
-            .role("button")
-            .aria_label(words::word(said))
-            .on_click(crate::action::WindowAct::Copy(text.to_string()))
+        crate::ui::copy_button(text, files.copied.as_deref())
             .style("position", "absolute")
             .style("top", "-4px")
-            .style("left", "0")
-            .w(26)
-            .h(22)
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .child(crate::icons::icon(sign, ink).w(14).h(14)),
+            .style("left", "0"),
     )
 }
 

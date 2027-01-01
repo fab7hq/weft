@@ -7,8 +7,8 @@ use super::SheetProps;
 use crate::action::{SheetAct, WindowAct};
 use crate::gpui::{Element, div, edge_bar, palette};
 use crate::ui::{
-    Size, Tone, button, close_button, list_row, note, row_list, section_label, sheet, sheet_body,
-    sheet_foot, sheet_head,
+    Size, Tone, button, close_button, copy_button, list_row, note, row_list, section_label, sheet,
+    sheet_body, sheet_foot, sheet_head,
 };
 
 /// How long ago `millis` was, said plainly.
@@ -145,7 +145,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
         "off" => off(),
         "choose" => choose(props, view),
         "not_installed" => not_installed(view),
-        "signing_in" => signing_in(view),
+        "signing_in" => signing_in(props, view),
         "signed_out" => signed_out(view),
         "on" => on(props, view),
         "" => Stage {
@@ -320,16 +320,21 @@ fn not_installed(view: &Value) -> Stage {
 }
 
 /// The code to type where the person signs in.
-fn signing_in(view: &Value) -> Stage {
+fn signing_in(props: &SheetProps, view: &Value) -> Stage {
+    let code = s_of(view, "code");
     let code = div()
         .layer("sign-in code")
+        .flex_row()
+        .items_center()
+        .gap(12)
         .pad(10, 16)
         .font_mono()
         .font_size(22)
         .font_weight(700)
         .bg(palette::SELECTED_BG)
         .border(palette::BLUE_BORDER)
-        .text(s_of(view, "code"));
+        .child(div().text(code.clone()))
+        .child(copy_button(&code, props.copied));
     let enter = fill("desktop.remote.enter_code", &[("url", &s_of(view, "url"))]);
     let cancel =
         button("btn Cancel", word("act.cancel"), SheetAct::RemoteCancel, Tone::Plain, Size::Sheet);

@@ -2549,6 +2549,9 @@ fn remote_says_every_state_weft_remote_can_be_in_and_acts_on_it() {
     assert!(
         said(&signing).contains("7F3K-29QD") && said(&signing).contains("github.com/login/device")
     );
+    let code = signing.find_layer("sign-in code").unwrap();
+    let copy = code.find_layer("btn Copy").unwrap().action.clone();
+    assert_eq!(copy, Some(WindowAct::Copy("7F3K-29QD".into()).into()));
     app.dispatch(SheetAct::RemoteCancel);
     assert_eq!(wire.call().1, Call::Remote { act: json!({"act": "cancel"}) });
     let out =

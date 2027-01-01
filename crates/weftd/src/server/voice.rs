@@ -630,7 +630,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("vo").tempdir_in("/tmp").unwrap();
         std::fs::create_dir_all(dir.path().join("proj")).unwrap();
         std::fs::create_dir_all(dir.path().join("weft")).unwrap();
-        let bench = Bench::served(dir, Arc::default(), crate::outside::machine());
+        let bench = Bench::served(dir, Arc::default(), crate::outside::machine_in_a_test(None));
         let mut c = bench.client();
         let since = Instant::now();
         while !c.view.as_ref().is_some_and(|v| v.ready) {

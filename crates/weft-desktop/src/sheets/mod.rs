@@ -61,6 +61,8 @@ pub struct SheetProps<'a> {
     pub bottom_bar: &'a BottomBarState,
     /// The tunnel picked in Remote, not yet used.
     pub remote_pick: Option<&'a str>,
+    /// The words just copied, whose sign says so for a moment.
+    pub copied: Option<&'a str>,
     /// The Details this one was opened from, by name.
     pub back: Option<&'a str>,
     /// The setting whose choices are open, by its dotted key, or `add`.

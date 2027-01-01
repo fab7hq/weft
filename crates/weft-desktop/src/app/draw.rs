@@ -261,6 +261,7 @@ impl WeftDesktopApp {
             harnesses: &shown.harnesses,
             bottom_bar: &self.dialogs.bar,
             remote_pick: self.settings.remote_pick.as_deref(),
+            copied: self.files.copied.as_deref(),
             back: shown.back.as_deref(),
             choice: match &self.dialogs.menu {
                 Some(Menu::Choice(key)) => Some(key),

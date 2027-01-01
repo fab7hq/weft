@@ -6,7 +6,7 @@ mod common;
 use common::{Fake, Harness};
 
 #[test]
-fn a_second_remote_is_refused_and_the_first_still_answers() {
+fn a_second_is_refused_and_the_first_still_answers() {
     let (service, login) = (Fake::start(), Fake::start());
     let mut h = Harness::until_at("one", |_| {}, "on", &service.url, &login.url);
     let settings = weft_remote::run::Settings {
@@ -23,4 +23,10 @@ fn a_second_remote_is_refused_and_the_first_still_answers() {
 
     // The person's act still reaches the first: a device they allow is let in.
     h.allowed("d_1");
+}
+
+/// The daemon of a test would start the test's own program in place of `weft`.
+#[test]
+fn a_tests_daemon_starts_no_program_for_it() {
+    assert!(weftd::outside::machine_in_a_test(None).remote().is_err());
 }

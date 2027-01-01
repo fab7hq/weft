@@ -115,6 +115,8 @@ pub type Shared = Arc<dyn Outside>;
 #[derive(Default)]
 pub struct Machine {
     reads: Option<Arc<dyn crate::voice::Reads>>,
+    /// Who made this runs `weft remote` itself.
+    remote_apart: bool,
 }
 
 pub fn machine() -> Shared {
@@ -122,10 +124,12 @@ pub fn machine() -> Shared {
     Arc::new(Machine::default())
 }
 
-/// This machine, with speech read by `reads`: a test has no language.
-pub fn machine_that_reads(reads: Arc<dyn crate::voice::Reads>) -> Shared {
+/// This machine for a test, with speech read by `reads`: a test has no
+/// language. It never starts `weft remote`: this program is the test itself,
+/// which would run its tests again, each starting more.
+pub fn machine_in_a_test(reads: Option<Arc<dyn crate::voice::Reads>>) -> Shared {
     let _ = started_as();
-    Arc::new(Machine { reads: Some(reads) })
+    Arc::new(Machine { reads, remote_apart: true })
 }
 
 /// This program's real path, links followed, as it was the first time this
@@ -333,6 +337,9 @@ impl Outside for Machine {
     /// Its own version's file, as it was when the daemon started, so a
     /// `weft` pointed at a newer version since is not it.
     fn remote(&self) -> std::io::Result<ExitStatus> {
+        if self.remote_apart {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         Command::new(started_as()?)
             .arg("remote")
             .stdin(std::process::Stdio::null())

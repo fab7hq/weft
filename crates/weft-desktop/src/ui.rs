@@ -78,6 +78,25 @@ pub fn icon_only(layer: impl Into<String>, which: Icon, says: &str) -> Element {
         .child(icon(which, palette::MUTED))
 }
 
+/// These words, to the clipboard: for a moment after, that they are there.
+pub fn copy_button(text: &str, copied: Option<&str>) -> Element {
+    let (sign, said, ink) = match copied == Some(text) {
+        true => (Icon::Check, "copied", palette::TEAL),
+        false => (Icon::Copy, "copy", palette::MUTED),
+    };
+    div()
+        .layer("btn Copy")
+        .role("button")
+        .aria_label(words::word(said))
+        .on_click(crate::action::WindowAct::Copy(text.to_string()))
+        .w(26)
+        .h(22)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(icon(sign, ink).w(14).h(14))
+}
+
 /// A note over a page, until it is put away: its sign, what happened, and
 /// what to know of it.
 pub fn note_over(

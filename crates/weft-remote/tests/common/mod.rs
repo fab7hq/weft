@@ -364,7 +364,13 @@ impl Harness {
         service: &str,
         login: &str,
     ) -> Self {
-        Self::build(name, prepare, state, (service, login), (false, weftd::outside::machine()))
+        Self::build(
+            name,
+            prepare,
+            state,
+            (service, login),
+            (false, weftd::outside::machine_in_a_test(None)),
+        )
     }
 
     /// The same as [`Harness::with`], where speech is read by `reads`.
@@ -374,7 +380,7 @@ impl Harness {
             std::fs::write(dir.join("voice/vi.tzf"), "").unwrap();
         };
         let none = "http://127.0.0.1:9";
-        let world = weftd::outside::machine_that_reads(reads);
+        let world = weftd::outside::machine_in_a_test(Some(reads));
         Self::build(name, here, "on", (none, none), (false, world))
     }
 
@@ -383,7 +389,13 @@ impl Harness {
     /// The agent of [`Harness::session`] is set up in it.
     pub(crate) fn proxied(name: &str) -> Self {
         let none = "http://127.0.0.1:9";
-        Self::build(name, with_agent, "on", (none, none), (true, weftd::outside::machine()))
+        Self::build(
+            name,
+            with_agent,
+            "on",
+            (none, none),
+            (true, weftd::outside::machine_in_a_test(None)),
+        )
     }
 
     fn build(
