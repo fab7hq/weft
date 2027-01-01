@@ -32,6 +32,8 @@ pub struct Foot<'a> {
     pub project: &'a Path,
     /// What the project is called.
     pub name: &'a str,
+    /// What the agent is called, as on its tab.
+    pub called: &'a str,
     /// What the session is about, once its app says.
     pub title: Option<&'a str>,
     pub session: &'a Session,

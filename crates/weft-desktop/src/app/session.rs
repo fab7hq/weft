@@ -186,9 +186,11 @@ impl WeftDesktopApp {
             _ => None,
         };
         let level = self.dialogs.level.or_else(|| self.acts.waits(asked));
+        let called = crate::panes_view::tab_name(&self.store.clients, &tab)?;
         render_foot(Foot {
             project: &c.root,
             name: &c.name,
+            called: &called,
             title: c.row_of(tab.pane).and_then(|r| r.title.as_deref()),
             session,
             connected: c.is_connected(),

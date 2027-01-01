@@ -181,7 +181,7 @@ fn an_agent_is_called_by_its_account_and_signs_in_to_that_one() {
     let (_tmp, mut app, mut wire) = talking(with(json!({"account": work})));
     app.store.clients[0].setup = Some(setup(two()));
     let page = app.render();
-    assert!(text(&page, "tabs").contains("weft · claude Work"), "{}", text(&page, "tabs"));
+    assert!(text(&page, "tabs").contains("claude Work"), "{}", text(&page, "tabs"));
 
     let state = with(json!({"account": work, "signed_out": true}));
     wire.event(Event::Session { state });

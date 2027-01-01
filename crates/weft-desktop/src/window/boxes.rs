@@ -252,6 +252,7 @@ impl GpuiDesktopView {
             || el.action.is_some()
             || el.menu.is_some()
             || el.drag.is_some()
+            || value_of(&el.attrs, "title").is_some()
             || el.aria_label.is_some()
         {
             return self.stateful(d, el, path, cx);
@@ -443,7 +444,8 @@ impl GpuiDesktopView {
             stateful = stateful.on_drag(tab, |tab, _, _, cx| cx.new(|_| DragChip(tab.clone())));
         }
         // A sign's name, for a screen reader and under the pointer.
-        if let Some(name) = el.aria_label.clone().filter(|_| el.is_sign()) {
+        let sign = el.aria_label.clone().filter(|_| el.is_sign());
+        if let Some(name) = sign.or_else(|| value_of(&el.attrs, "title").map(String::from)) {
             let said = SharedString::from(name);
             stateful = stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
         }

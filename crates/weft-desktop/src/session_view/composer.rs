@@ -133,7 +133,7 @@ fn words_field(f: &Foot, asks: bool) -> Element {
         false => {
             let to = match f.coach_of {
                 Some(team) => format!("{team} · {}", word("team.coach_name")),
-                None => format!("{} · {}", f.name, s.called()),
+                None => f.called.to_string(),
             };
             input_el(Focus::Message)
                 .placeholder(fill("composer.placeholder", &[("to", &to)]))

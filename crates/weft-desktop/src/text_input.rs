@@ -175,8 +175,9 @@ fn shape<V>(
     let (text, runs) = runs(field, window);
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     let wrap = match field.shape {
-        Shape::Area => width,
-        Shape::Line => None,
+        // What it says while it is empty stays on its one line.
+        Shape::Area if !field.text.is_empty() => width,
+        _ => None,
     };
     let lines =
         window.text_system().shape_text(text, font_size, &runs, wrap, None).unwrap_or_default();

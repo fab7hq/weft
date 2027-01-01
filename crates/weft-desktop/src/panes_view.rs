@@ -216,19 +216,21 @@ fn agent_of<'a>(
     Some((client, client.agent(tab.pane)?))
 }
 
-/// An agent by its team, or by its project and app.
-fn agent_name(client: Option<&ProjectClient>, pane: u32, (project, app): (&str, &str)) -> String {
-    match client.and_then(|c| crate::team::pane_of(&c.weaves, pane)) {
-        Some((team, agent)) => format!("{team} · {agent}"),
-        None => format!("{project} · {app}"),
+/// An agent as the list names it: a team's by its team, any other by its
+/// title, or by its app while it has none.
+fn agent_name(client: Option<&ProjectClient>, pane: u32, app: &str) -> String {
+    if let Some((team, agent)) = client.and_then(|c| crate::team::pane_of(&c.weaves, pane)) {
+        return format!("{team} · {agent}");
     }
+    let title = client.and_then(|c| c.row_of(pane)?.title.as_deref()?.lines().next());
+    title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(app).to_string()
 }
 
 /// An agent's name, as its tab says it.
 pub fn tab_name(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<String> {
     let i = resolve_tab_info(clients, tab)?;
     let client = clients.iter().find(|c| c.root == tab.project);
-    Some(agent_name(client, tab.pane, (&i.project, &i.called)))
+    Some(agent_name(client, tab.pane, &i.called))
 }
 
 /// What a tab shows: the agent's status shape when it is not plainly
@@ -243,7 +245,7 @@ fn tab_label(
         Some(i) => {
             let stands = client.and_then(|c| c.stands(tab.pane));
             let shape = crate::tree_view::shape(stands.map_or(Mark::Ended, |(mark, _)| mark));
-            let name = agent_name(client, tab.pane, (&i.project, &i.called));
+            let name = agent_name(client, tab.pane, &i.called);
             (name, Some(shape), i.turbo && i.running)
         }
         // An agent no longer known here has ended, as far as Weft can tell.
@@ -462,7 +464,9 @@ fn tab_el(pane: &Pane, t_idx: usize, tab: &SavedPaneTab) -> Element {
     if let Some((glyph, colour)) = shape {
         el = el.child(span(glyph).font_mono().font_size(10).color(colour));
     }
-    el = el.child(div().style("white-space", "nowrap").text(label.clone()));
+    // A long name is cut, and whole under the pointer.
+    let name = crate::tree_view::line(label.clone()).style("max-width", "180px");
+    el = el.child(name.attr("title", label.clone()));
     // A job on its agent, such as a send, breathes beside its name.
     let busy = pane
         .props
@@ -470,9 +474,8 @@ fn tab_el(pane: &Pane, t_idx: usize, tab: &SavedPaneTab) -> Element {
         .iter()
         .find(|c| c.root == tab.project)
         .and_then(|c| c.job(|j| j.on.pane == Some(tab.pane)));
-    if let Some(p) = busy {
-        let said = p.now_step().map(crate::waiting::step_said).unwrap_or_default();
-        el = el.child(crate::waiting::dot().layer("tab working").attr("title", said));
+    if busy.is_some() {
+        el = el.child(crate::waiting::dot().layer("tab working"));
     }
     if turbo {
         el = el.child(span("⚡").font_size(11).color(palette::AMBER));
@@ -842,7 +845,6 @@ fn render_no_agent(props: &PanesProps, g_idx: usize, tab: &SavedPaneTab, split: 
 
 /// What a tab's agent is, as its project last said.
 struct TabInfo {
-    project: String,
     harness: String,
     /// Its app, and its account when that has several.
     called: String,
@@ -855,7 +857,6 @@ fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<Tab
     if let Some(p) = client.view(tab.pane) {
         let agent = client.agent(tab.pane);
         return Some(TabInfo {
-            project: client.name.clone(),
             harness: p.harness.clone(),
             called: agent.map_or_else(|| p.harness.clone(), |s| s.called()),
             turbo: false,
@@ -864,7 +865,6 @@ fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<Tab
     }
     let s = client.sessions.iter().find(|s| s.pane == Some(tab.pane))?;
     Some(TabInfo {
-        project: client.name.clone(),
         harness: s.harness.clone(),
         called: s.called(),
         turbo: client.turbo,

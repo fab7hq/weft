@@ -108,7 +108,7 @@ fn an_agent_at_rest_has_its_conversation_its_eval_line_and_its_field() {
     assert!(off(&tree, "Eval") && !off(&tree, "terminal button") && !off(&tree, "Send"));
     let field = tree.find_layer("composer").unwrap();
     let said = field.children[0].children[1].children[0].placeholder.as_deref();
-    assert_eq!(said, Some("Message weft · claude…"));
+    assert_eq!(said, Some("Message claude…"));
     assert!(field.all_text().contains("Opus 5.5 high"));
     assert_eq!(app.typing.focus, Focus::Message, "the keyboard starts in its field");
 
@@ -1235,9 +1235,45 @@ fn a_tabs_menu_ends_its_agent_once_the_person_says_so() {
 fn a_tab_has_the_shape_its_agent_stands_by_and_an_agent_at_work_its_name_so() {
     let (_tmp, mut app, mut wire) = two_tabs(at_rest());
     let tabs = |app: &WeftDesktopApp| text(&app.render(), "tabs");
-    assert_eq!(tabs(&app), "○ weft · claude ✕ ● weft · codex ✕", "{}", tabs(&app));
+    assert_eq!(tabs(&app), "○ claude ✕ ● codex ✕", "{}", tabs(&app));
     told(&mut app, &mut wire, with(json!({"signed_out": true})));
     assert!(tabs(&app).starts_with('■'), "{}", tabs(&app));
+}
+
+/// Side by side, an ended agent and a running one each keep their place, and
+/// what sits under them is for the one in front.
+#[test]
+fn an_ended_agent_splits_as_any_other_and_the_foot_follows_the_pane_in_front() {
+    let (_tmp, mut app, _wire) = two_tabs(with(json!({"runs": "ended"})));
+    app.dispatch(PaneAct::SplitRight(0));
+    assert_eq!(app.state.panes.groups.len(), 2, "split off");
+    let foot = |app: &mut WeftDesktopApp, pane: usize| {
+        app.dispatch(PaneAct::Focus(pane));
+        let shown = app.render();
+        (shown.find_layer("btn Resume").is_some(), shown.find_layer("composer").is_some())
+    };
+    let ended = app.state.panes.focused_group;
+    assert_eq!(foot(&mut app, ended), (true, false), "Resume and no field");
+    assert_eq!(foot(&mut app, 1 - ended), (false, true), "the field and no Resume");
+    assert_eq!(foot(&mut app, ended), (true, false));
+}
+
+/// Named as the list names it: in its tab, over the panes and in the field.
+#[test]
+fn an_agent_is_called_by_its_title_and_by_its_app_while_it_has_none() {
+    let (_tmp, mut app, _wire) = two_tabs(at_rest());
+    let long = "Bring the readme up to date with every change since May";
+    let mut row = Row::of("claude", "s7", State::Running, None, 41_460_000);
+    (row.pane, row.title) = (Some(7), Some(format!("{long}\nand more")));
+    app.store.clients[0].sessions.push(row);
+    let shown = app.render();
+    assert_eq!(text(&shown, "tabs"), format!("○ {long} ✕ ● codex ✕"));
+    let field = shown.find_layer("composer").unwrap();
+    let said = field.children[0].children[1].children[0].placeholder.as_deref();
+    assert_eq!(said, Some(format!("Message {long}…").as_str()));
+    app.dispatch(PaneAct::SplitRight(0));
+    let bar = text(&app.render(), "split toolbar");
+    assert!(bar.starts_with(&format!("2 PANES · ACTIVE: {long}")), "{bar}");
 }
 
 #[test]

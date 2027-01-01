@@ -1626,7 +1626,7 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     app.dispatch(PaneAct::SplitRight(0));
     let two = app.render();
     let bar = two.find_layer("split toolbar").expect("one bar for the split");
-    assert!(bar.all_text().starts_with("2 PANES · ACTIVE: weft · codex"), "{}", bar.all_text());
+    assert!(bar.all_text().starts_with("2 PANES · ACTIVE: codex"), "{}", bar.all_text());
     let buttons = every(&two).into_iter();
     let buttons = buttons.filter(|e| e.layer_name.as_deref() == Some("layout button")).count();
     assert_eq!(buttons, 1, "the layout button once, not per pane");
@@ -2372,7 +2372,7 @@ fn a_tab_dragged_onto_a_pane_moves_or_splits_there() {
     }
     // Every tab can be dragged, and every pane's body takes a drop three ways.
     let shown = app.render();
-    let tab = shown.find_layer("tab weft · claude").expect("its tab");
+    let tab = shown.find_layer("tab fix login").expect("its tab");
     assert_eq!(tab.drag.as_ref().map(|d| (d.group, d.tab)), Some((0, 0)));
     let zones: Vec<_> = ["drop here", "drop right", "drop down"]
         .iter()
@@ -3509,7 +3509,7 @@ fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
     let panes: Vec<u32> = ["claude", "codex", "grok"].map(|h| start(&mut app, &mut wire, h)).into();
-    let tab = app.render().find_layer("tab weft · codex").cloned().expect("codex tab");
+    let tab = app.render().find_layer("tab codex").cloned().expect("codex tab");
     assert_eq!(tab.menu, Some(PaneAct::TabMenu { group: 0, tab: 1 }.into()));
 
     app.pointer = (300.0, 40.0);
