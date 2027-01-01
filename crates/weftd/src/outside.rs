@@ -94,13 +94,9 @@ pub trait Outside: Send + Sync {
     fn voices(&self) -> crate::voice::packs::Source {
         Default::default()
     }
-    /// What reads speech in place of the languages here, in a test's world.
-    fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
-        None
-    }
-    /// What tells speech from silence, from its file.
-    fn ear(&self, file: &Path) -> Option<crate::voice::quiet::Ear> {
-        crate::voice::quiet::ear(file)
+    /// What reads speech, with the languages in `dir`.
+    fn reads(&self, dir: &Path) -> Arc<dyn crate::voice::Reads> {
+        Arc::new(crate::voice::local::Local::new(dir.into(), self.voices()))
     }
     /// Run `weft remote` until it ends (remote.md D10).
     fn remote(&self) -> std::io::Result<ExitStatus>;
@@ -115,8 +111,8 @@ pub type Shared = Arc<dyn Outside>;
 #[derive(Default)]
 pub struct Machine {
     reads: Option<Arc<dyn crate::voice::Reads>>,
-    /// Who made this runs `weft remote` itself.
-    remote_apart: bool,
+    /// This program is a test: it starts itself as nothing else.
+    test: bool,
 }
 
 pub fn machine() -> Shared {
@@ -125,11 +121,11 @@ pub fn machine() -> Shared {
 }
 
 /// This machine for a test, with speech read by `reads`: a test has no
-/// language. It never starts `weft remote`: this program is the test itself,
-/// which would run its tests again, each starting more.
+/// language. It never starts `weft remote` or `weft hear`: this program is the
+/// test itself, which would run its tests again, each starting more.
 pub fn machine_in_a_test(reads: Option<Arc<dyn crate::voice::Reads>>) -> Shared {
     let _ = started_as();
-    Arc::new(Machine { reads, remote_apart: true })
+    Arc::new(Machine { reads, test: true })
 }
 
 /// This program's real path, links followed, as it was the first time this
@@ -329,15 +325,22 @@ impl Outside for Machine {
         }
     }
 
-    fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
-        self.reads.clone()
+    /// Apart, by this same program, as [`Machine::remote`] says of it.
+    fn reads(&self, dir: &Path) -> Arc<dyn crate::voice::Reads> {
+        match (&self.reads, started_as()) {
+            (Some(reads), _) => reads.clone(),
+            (None, Ok(program)) if !self.test => {
+                Arc::new(crate::voice::apart::Apart::new(program, dir.into()))
+            }
+            _ => Arc::new(crate::voice::local::Local::new(dir.into(), self.voices())),
+        }
     }
 
     /// This same program, as `weft remote`: the daemon is `weft --serve`.
     /// Its own version's file, as it was when the daemon started, so a
     /// `weft` pointed at a newer version since is not it.
     fn remote(&self) -> std::io::Result<ExitStatus> {
-        if self.remote_apart {
+        if self.test {
             return Err(std::io::ErrorKind::Unsupported.into());
         }
         Command::new(started_as()?)
@@ -702,13 +705,9 @@ impl Outside for Fixed {
         self.voices.clone()
     }
 
-    fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
-        self.reads.clone()
-    }
-
-    /// The first sample of a part says whether it is speech.
-    fn ear(&self, _file: &Path) -> Option<crate::voice::quiet::Ear> {
-        Some(Box::new(|part| part[0]))
+    fn reads(&self, dir: &Path) -> Arc<dyn crate::voice::Reads> {
+        let here = || Arc::new(crate::voice::local::Local::new(dir.into(), self.voices()));
+        self.reads.clone().unwrap_or_else(|| here())
     }
 
     fn remote(&self) -> std::io::Result<ExitStatus> {

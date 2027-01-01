@@ -232,12 +232,13 @@ impl Session {
     }
 
     /// Whether what this process does now would be cut off by its end: an
-    /// agent, an Eval or a Seal, a folder made ready, a download, or a person
-    /// signing in.
+    /// agent, an Eval or a Seal, a folder made ready, a download, speech being
+    /// read, or a person signing in.
     fn at_work(&self) -> bool {
         self.projects.iter().any(|p| (!p.closed && p.runs_agents()) || p.setup.preparing)
             || self.jobs.working()
             || self.voice.downloads()
+            || self.voice.reads()
             || self.sign_ins.now.is_some()
     }
 

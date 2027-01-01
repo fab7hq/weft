@@ -1,6 +1,7 @@
 //! Reading what the person says, on this machine. What reads is an adapter
 //! behind [`Reads`]: sound and names in, words out, partial then whole.
 
+pub mod apart;
 pub mod local;
 pub mod packs;
 pub mod quiet;
@@ -19,25 +20,30 @@ pub enum Sound {
     End,
 }
 
+/// What is told of a recording while it is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// All that was heard so far.
+    Heard(Heard),
+    /// The person has stopped: it takes no more sound, and its last words are
+    /// still to come.
+    Quiet,
+}
+
 /// One recording as it comes to what reads it. It ends when the client says
 /// so, or by itself once the person has stopped.
-pub struct Spoken {
+pub struct Spoken<'a> {
     sound: Receiver<Sound>,
     quiet: Option<quiet::Quiet>,
-    stopped: Box<dyn Fn()>,
+    stopped: &'a dyn Fn(),
     over: bool,
 }
 
-impl Spoken {
+impl<'a> Spoken<'a> {
     /// `stopped` hears that it ended by itself; with nothing to tell speech
     /// from silence it never does.
-    pub fn new(
-        sound: Receiver<Sound>,
-        ear: Option<quiet::Ear>,
-        stopped: impl Fn() + 'static,
-    ) -> Self {
-        let quiet = ear.map(quiet::Quiet::new);
-        Spoken { sound, quiet, stopped: Box::new(stopped), over: false }
+    pub fn new(sound: Receiver<Sound>, ear: Option<quiet::Ear>, stopped: &'a dyn Fn()) -> Self {
+        Spoken { sound, quiet: ear.map(quiet::Quiet::new), stopped, over: false }
     }
 
     pub fn recv(&mut self) -> Result<Sound, RecvError> {
@@ -63,14 +69,31 @@ pub trait Reads: Send + Sync {
     /// Read one recording in one language until it ends, telling what was
     /// heard so far each time that changes, and all of it last. `names` are
     /// spelled as they are where they are heard.
-    fn read(&self, sound: &mut Spoken, names: &[String], told: &dyn Fn(Heard))
-    -> Result<(), Fault>;
+    fn read(
+        &self,
+        sound: Receiver<Sound>,
+        names: &[String],
+        told: &dyn Fn(Said),
+    ) -> Result<(), Fault>;
+
+    /// Asked now and then: let go of what was not used for a while.
+    fn rest(&self) {}
+
+    /// Whether it has a process that runs now.
+    fn runs(&self) -> bool {
+        false
+    }
 }
 
 /// 16-bit samples as the adapters take them. An odd byte at the end is none.
 pub fn samples(bytes: &[u8]) -> Vec<f32> {
     let of = |c: &[u8; 2]| f32::from(i16::from_le_bytes(*c)) / 32_768.0;
     bytes.as_chunks().0.iter().map(of).collect()
+}
+
+/// The same, back as [`samples`] takes them.
+pub fn bytes(samples: &[f32]) -> Vec<u8> {
+    samples.iter().flat_map(|s| ((s * 32_768.0) as i16).to_le_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -96,8 +119,11 @@ pub(crate) mod tests {
         }
         drop(tx);
         let told = Mutex::new(Vec::new());
-        let mut spoken = Spoken::new(rx, None, || {});
-        let ended = reader.read(&mut spoken, names, &|h| told.lock().unwrap().push(h));
+        let ended = reader.read(rx, names, &|said| {
+            if let Said::Heard(h) = said {
+                told.lock().unwrap().push(h);
+            }
+        });
         (told.into_inner().unwrap(), ended)
     }
 
@@ -120,5 +146,7 @@ pub(crate) mod tests {
     fn an_odd_byte_at_the_end_is_no_sample() {
         let sound = samples(&[0, 0, 0, 64, 0, 192, 9]);
         assert_eq!(sound, [0.0, 0.5, -0.5]);
+        let all: Vec<u8> = (i16::MIN..=i16::MAX).flat_map(i16::to_le_bytes).collect();
+        assert_eq!(bytes(&samples(&all)), all, "nothing is lost on the way back");
     }
 }

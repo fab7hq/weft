@@ -3,11 +3,13 @@
 
 mod common;
 
+use std::sync::mpsc::Receiver;
+
 use base64ct::{Base64, Encoding};
 use common::{Device, Harness};
 use serde_json::{Value, json};
 use weft_core::voice::{Fault, Heard};
-use weftd::voice::{Reads, Sound, Spoken};
+use weftd::voice::{Reads, Said, Sound};
 
 /// Tells what it was given: each part as its first sample.
 struct Tells;
@@ -15,15 +17,15 @@ struct Tells;
 impl Reads for Tells {
     fn read(
         &self,
-        sound: &mut Spoken,
+        sound: Receiver<Sound>,
         _names: &[String],
-        told: &dyn Fn(Heard),
+        told: &dyn Fn(Said),
     ) -> Result<(), Fault> {
         let mut parts = Vec::new();
         while let Ok(Sound::More(more)) = sound.recv() {
             parts.push(((more[0] * 32_768.0) as i16 & 0xff).to_string());
         }
-        told(Heard { text: parts.join(" "), open: String::new() });
+        told(Said::Heard(Heard { text: parts.join(" "), open: String::new() }));
         Ok(())
     }
 }

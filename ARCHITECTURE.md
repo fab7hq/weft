@@ -48,6 +48,11 @@ An agent is a harness running without a terminal, as a child of the daemon. `wef
 
 The person can move an agent into its harness's own terminal and back. Only one of the two runs at a time.
 
+## Speech
+
+The apps only record. `weft hear`, a program of its own, turns the sound into words: the daemon starts it at the first recording and lets it end after a quiet minute. Only then does the system get back the hundred megabytes and more
+that a language takes. A fault in it ends its recordings, and no agent.
+
 ## A message
 
 | State | Meaning |

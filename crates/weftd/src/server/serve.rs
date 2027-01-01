@@ -119,7 +119,7 @@ impl Session {
         });
 
         let jobs = jobs::Jobs::new(tx.clone());
-        let voice = voice::Voice::new(config, outside.voices());
+        let voice = voice::Voice::new(config, &*outside);
         let mut session = Session {
             projects: Vec::new(),
             socket: socket.to_path_buf(),

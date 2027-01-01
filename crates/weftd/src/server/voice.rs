@@ -12,9 +12,9 @@ use weft_core::voice::{Fault, Heard, LONGEST_SECS, Row, State, View};
 use weft_proto::{Line, VoiceAct};
 
 use super::{Answer, Out, Session, Wake};
-use crate::voice::local::Local;
+use crate::outside::Outside;
 use crate::voice::packs::{self, Source};
-use crate::voice::{RATE, Sound, Spoken, samples};
+use crate::voice::{RATE, Reads, Said, Sound, samples};
 
 /// How many recordings one client may have at once: `weft remote` is one
 /// client for every phone and tab.
@@ -26,7 +26,7 @@ const NAMES: usize = 200;
 pub(super) struct Voice {
     dir: PathBuf,
     source: Source,
-    local: Arc<Local>,
+    reader: Arc<dyn Reads>,
     /// What each pack on its way came to, and what stops it.
     coming: BTreeMap<String, (u64, Arc<AtomicBool>)>,
     failed: BTreeSet<String>,
@@ -60,11 +60,11 @@ pub(super) enum Did {
 }
 
 impl Voice {
-    pub(super) fn new(config: &Path, source: Source) -> Self {
-        let dir = config.with_file_name("voice");
+    pub(super) fn new(config: &Path, outside: &dyn Outside) -> Self {
+        let (dir, source) = (config.with_file_name("voice"), outside.voices());
         packs::clear_parts(&dir);
         Voice {
-            local: Arc::new(Local::new(dir.clone(), source.clone())),
+            reader: outside.reads(&dir),
             dir,
             source,
             coming: BTreeMap::new(),
@@ -79,9 +79,14 @@ impl Voice {
         !self.coming.is_empty()
     }
 
+    /// Whether what reads speech runs, for a recording or just after one.
+    pub(super) fn reads(&self) -> bool {
+        self.reader.runs()
+    }
+
     /// Let go of what reading held, once it was not used for a while.
     pub(super) fn rest(&self) {
-        self.local.rest();
+        self.reader.rest();
     }
 
     fn view(&self) -> View {
@@ -233,26 +238,25 @@ impl Session {
         let mut names = vec!["Weft".to_string(), "RingFrame".to_string()];
         names.extend(self.harness_files().iter().map(|h| h.title.clone()));
         let root = self.project_of(client).map(|at| self.projects[at].root.clone());
-        let reader = self.outside.reads().unwrap_or_else(|| self.voice.local.clone());
-        let (tx, out) = (self.tx.clone(), self.outside.clone());
-        let speech = self.voice.dir.join(self.voice.source.speech.name);
+        let (tx, reader) = (self.tx.clone(), self.voice.reader.clone());
         std::thread::spawn(move || {
-            let stopped = tx.clone();
-            let mut spoken = Spoken::new(heard, out.ear(&speech), move || {
-                let _ = stopped.send(Wake::Voice(Did::Quiet(listening)));
-            });
             names.extend(root.iter().flat_map(|root| files_called(root)));
             let last = RefCell::new(Heard::default());
             let tell = |ended| {
                 let heard = last.borrow().clone();
                 let _ = tx.send(Wake::Voice(Did::Heard { listening, heard, ended }));
             };
-            let told = |heard| {
-                last.replace(heard);
-                tell(None);
+            let told = |said| match said {
+                Said::Heard(heard) => {
+                    last.replace(heard);
+                    tell(None);
+                }
+                Said::Quiet => {
+                    let _ = tx.send(Wake::Voice(Did::Quiet(listening)));
+                }
             };
             // A fault in the arithmetic ends this recording, never the daemon.
-            let read = || reader.read(&mut spoken, &names, &told);
+            let read = || reader.read(heard, &names, &told);
             let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
             tell(Some(ended.unwrap_or(Err(Fault::Failed))));
         });
@@ -335,6 +339,7 @@ mod tests {
     use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
+    use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
 
     use serde_json::Value;
@@ -344,18 +349,22 @@ mod tests {
 
     use super::*;
     use crate::outside::Fixed;
-    use crate::voice::Reads;
+    use crate::voice::Spoken;
 
-    /// Tells how much it was given, then the names it was given.
+    /// Tells how much it was given, then the names it was given. The first
+    /// sample of a part says whether it is speech.
     struct Counts;
 
     impl Reads for Counts {
         fn read(
             &self,
-            sound: &mut Spoken,
+            sound: Receiver<Sound>,
             names: &[String],
-            told: &dyn Fn(Heard),
+            told: &dyn Fn(Said),
         ) -> Result<(), Fault> {
+            let stopped = || told(Said::Quiet);
+            let mut sound = Spoken::new(sound, Some(Box::new(|part| part[0])), &stopped);
+            let told = |heard| told(Said::Heard(heard));
             let mut n = 0;
             loop {
                 match sound.recv() {

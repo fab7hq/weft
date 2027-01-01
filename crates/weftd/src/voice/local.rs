@@ -1,21 +1,20 @@
 //! Speech read on this machine, by TinyASR with the packs added here. It
-//! reads one language in a recording: which of the added ones it is, is heard
-//! from the first second, and looked at again as more is said. When that
-//! changes, the recording is read again from its start.
+//! reads one language in a recording: the one spoken last, until the first
+//! second says which of the added ones it is. That is looked at again as more
+//! is said, and when it changes, the recording is read again from its start.
 
 use std::path::PathBuf;
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 use tinyasr::{Event, Models, Options, Session, Word, lid};
 use weft_core::voice::{Fault, Heard, Pack};
 
 use super::packs::{Source, file};
-use super::{RATE, Reads, Sound, Spoken};
+use super::{RATE, Reads, Said, Sound, Spoken, quiet};
 
-/// How long a pack stays in memory after it was last used.
-const KEPT: Duration = Duration::from_secs(3 * 60);
+/// The file that says which language was spoken last.
+const LAST: &str = "last";
 
 pub struct Local {
     dir: PathBuf,
@@ -28,7 +27,6 @@ struct Loaded {
     language: Option<Arc<lid::Model>>,
     /// The pack used last.
     pack: Option<(&'static str, Arc<Models>)>,
-    used: Option<Instant>,
 }
 
 fn failed(what: impl std::fmt::Display) -> Fault {
@@ -42,20 +40,13 @@ impl Local {
     }
 
     fn loaded(&self) -> MutexGuard<'_, Loaded> {
-        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        loaded.used = Some(Instant::now());
-        loaded
+        self.loaded.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Let go of what was not used for a while.
-    pub fn rest(&self) {
-        let Ok(mut loaded) = self.loaded.try_lock() else { return };
-        let long = |used: Instant| used.elapsed() > KEPT;
-        // One that is being read with stays until its recording ends.
-        let in_use = loaded.pack.as_ref().is_some_and(|(_, m)| Arc::strong_count(m) > 1);
-        if !in_use && loaded.used.is_some_and(long) {
-            *loaded = Loaded::default();
-        }
+    /// The language spoken last, of those that are here now.
+    fn last(&self, codes: &[&'static str]) -> Option<String> {
+        let last = std::fs::read_to_string(self.dir.join(LAST)).ok()?;
+        codes.contains(&last.trim()).then(|| last.trim().into())
     }
 
     fn here(&self) -> Vec<&Pack> {
@@ -92,11 +83,32 @@ impl Local {
     }
 }
 
+/// What tells languages apart.
+trait Tells {
+    /// How much of this sound is speech.
+    fn speech(&self, sound: &[f32]) -> usize;
+    fn language(&self, sound: &[f32], of: &[&str]) -> Option<String>;
+}
+
+impl Tells for lid::Model {
+    fn speech(&self, sound: &[f32]) -> usize {
+        lid::Model::speech(self, sound).map_or(0, |s| s.len())
+    }
+
+    fn language(&self, sound: &[f32], of: &[&str]) -> Option<String> {
+        self.detect(sound, of).map(|(language, _)| language)
+    }
+}
+
 /// Which language is spoken, among the added ones.
 struct Ear {
-    model: Option<Arc<lid::Model>>,
+    /// None when only one is here.
+    model: Option<Arc<dyn Tells>>,
     codes: Vec<&'static str>,
+    /// The one it is taken for: at first the one spoken last.
     heard: Option<String>,
+    /// Whether this recording was long enough to tell.
+    sure: bool,
     /// How much sound there is when it is looked at next.
     next: usize,
 }
@@ -109,15 +121,19 @@ impl Ear {
         if !all && sound.len() < self.next {
             return false;
         }
-        // Less than a second of speech says little.
-        let speech = || model.speech(sound).map_or(0, |s| s.len());
-        if !all && self.heard.is_none() && speech() < RATE {
+        // Less than a second of speech says little: all of it, when it is
+        // that short, is in the language spoken last.
+        if !self.sure && model.speech(sound) < RATE {
             self.next = sound.len() + RATE / 4;
-            return false;
+            if !all || self.heard.is_some() {
+                return false;
+            }
+        } else {
+            self.sure = true;
         }
-        self.next = sound.len() * 3 / 2;
-        match model.detect(sound, &self.codes) {
-            Some((heard, _)) if self.heard.as_ref() != Some(&heard) => {
+        self.next = self.next.max(sound.len() * 3 / 2);
+        match model.language(sound, &self.codes) {
+            Some(heard) if self.heard.as_ref() != Some(&heard) => {
                 self.heard = Some(heard);
                 true
             }
@@ -167,7 +183,7 @@ impl Words {
 }
 
 /// What came since, all of it; whether it ended; none when it was dropped.
-fn next(sound: &mut Spoken) -> Option<(Vec<f32>, bool)> {
+fn next(sound: &mut Spoken<'_>) -> Option<(Vec<f32>, bool)> {
     let mut more = match sound.recv().ok()? {
         Sound::More(more) => more,
         Sound::End => return Some((Vec::new(), true)),
@@ -185,18 +201,24 @@ fn next(sound: &mut Spoken) -> Option<(Vec<f32>, bool)> {
 impl Reads for Local {
     fn read(
         &self,
-        sound: &mut Spoken,
+        sound: Receiver<Sound>,
         names: &[String],
-        told: &dyn Fn(Heard),
+        told: &dyn Fn(Said),
     ) -> Result<(), Fault> {
+        let stopped = || told(Said::Quiet);
+        let speech = quiet::ear(&self.dir.join(self.source.speech.name));
+        let sound = &mut Spoken::new(sound, speech, &stopped);
         let packs = self.here();
         let mut codes: Vec<&'static str> = packs.iter().flat_map(|p| p.codes()).collect();
         codes.sort_unstable();
         codes.dedup();
         let mut ear = match codes[..] {
             [] => return Err(Fault::NotReady),
-            [only] => Ear { model: None, codes, heard: Some(only.into()), next: 0 },
-            _ => Ear { model: Some(self.language()?), codes, heard: None, next: RATE },
+            [only] => Ear { model: None, codes, heard: Some(only.into()), sure: false, next: 0 },
+            _ => {
+                let heard = self.last(&codes);
+                Ear { model: Some(self.language()?), codes, heard, sure: false, next: RATE }
+            }
         };
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut all: Vec<f32> = Vec::new();
@@ -205,7 +227,7 @@ impl Reads for Local {
         let tell = |heard: Heard| {
             if *last.borrow() != heard {
                 last.replace(heard.clone());
-                told(heard);
+                told(Said::Heard(heard));
             }
         };
         loop {
@@ -247,7 +269,10 @@ impl Reads for Local {
                 words.take(session.finish());
                 words.settled.append(&mut words.open);
                 tell(words.heard());
-                drop(self.loaded());
+                if ear.sure && self.last(&ear.codes).as_ref() != Some(&language) {
+                    // One not kept costs the next recording its first second.
+                    let _ = crate::kept::write(&self.dir.join(LAST), &language);
+                }
                 return Ok(());
             }
         }
@@ -275,6 +300,51 @@ mod tests {
             Event::Partial { open: vec![], tail: vec![] },
         ]);
         assert_eq!(words.heard(), Heard { text: "Now show.".into(), open: String::new() });
+    }
+
+    /// A second of it tells: what is said is in the language its last sample
+    /// stands for.
+    struct Last;
+
+    impl Tells for Last {
+        fn speech(&self, sound: &[f32]) -> usize {
+            sound.len()
+        }
+
+        fn language(&self, sound: &[f32], of: &[&str]) -> Option<String> {
+            of.get(*sound.last()? as usize).map(ToString::to_string)
+        }
+    }
+
+    #[test]
+    fn a_recording_is_in_the_language_spoken_last_until_it_says_another() {
+        let ear = |heard: Option<&str>| {
+            let (codes, heard) = (vec!["en", "es"], heard.map(String::from));
+            Ear { model: Some(Arc::new(Last)), codes, heard, sure: false, next: RATE }
+        };
+        let (short, long) = (vec![1.0; RATE / 2], vec![1.0; RATE]);
+        let mut known = ear(Some("en"));
+        assert!(!known.listen(&short, false) && !known.listen(&short, true));
+        assert_eq!((known.heard.as_deref(), known.sure), (Some("en"), false));
+        assert!(known.listen(&long, false), "a second of it says another");
+        assert_eq!((known.heard.as_deref(), known.sure), (Some("es"), true));
+        assert!(!known.listen(&long, true), "and keeps to it");
+
+        // None was spoken yet: the first is heard from however little there is.
+        let mut first = ear(None);
+        assert!(!first.listen(&short, false) && first.heard.is_none());
+        assert!(first.listen(&short, true));
+        assert_eq!(first.heard.as_deref(), Some("es"));
+    }
+
+    #[test]
+    fn the_language_spoken_last_counts_while_it_is_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Local::new(dir.path().into(), Source::default());
+        assert_eq!(local.last(&["en", "es"]), None);
+        std::fs::write(dir.path().join(LAST), "es\n").unwrap();
+        assert_eq!(local.last(&["en", "es"]).as_deref(), Some("es"));
+        assert_eq!(local.last(&["en"]), None);
     }
 
     #[test]

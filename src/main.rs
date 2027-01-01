@@ -68,6 +68,12 @@ fn main() -> Result<()> {
         let _held = weftd::versions::hold_own();
         return weft_remote::run();
     }
+    // Speech read apart from the daemon, which starts it and ends it.
+    if first.as_deref() == Some("hear") {
+        let dir = args.next().ok_or_else(|| anyhow::anyhow!("weft hear <folder of the packs>"))?;
+        weftd::voice::apart::hear(std::path::Path::new(&dir));
+        return Ok(());
+    }
     // Started by the app to own the panes. One per machine, headless, and it
     // outlives whatever asked for it.
     if first.as_deref() == Some("--serve") {
@@ -135,6 +141,7 @@ const HELP: &str = "weft VERSION
 weft [project-dir]     open the Weft app, on that project if one is named
 weft stop              end the session and its agents
 weft remote            Weft from another device (the session starts it)
+weft hear <folder>     reads speech (the session starts it)
 weft signal <harness> <hook>   what a harness's hooks run
 weft weave start|stop <name>   run or stop a weave's lead
 weft weave check|test|status <name>, weft weave making   the weave skill's
