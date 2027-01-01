@@ -288,7 +288,7 @@ PATH=$path" \
     # The tunnels are the person's programs, and the one thing it takes of them.
     rm -rf "$dev/tools"
     mkdir -p "$dev/tools"
-    for tool in cloudflared; do
+    for tool in cloudflared tailscale; do
         found=$(command -v "$tool" || true)
         [ -z "$found" ] || ln -s "$found" "$dev/tools/$tool"
     done
