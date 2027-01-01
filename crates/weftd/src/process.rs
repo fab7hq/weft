@@ -246,8 +246,8 @@ pub fn began(start: &str) -> Option<i64> {
     if rate <= 0 || got != 0 {
         return None;
     }
-    let up = i64::from(up.tv_sec) * 1000 + i64::from(up.tv_nsec) / 1_000_000;
-    Some(crate::turns::now_millis() - up + (ticks + 1) * 1000 / i64::from(rate))
+    let up = up.tv_sec * 1000 + up.tv_nsec / 1_000_000;
+    Some(crate::turns::now_millis() - up + (ticks + 1) * 1000 / rate)
 }
 
 /// `KERN_PROCARGS2` holds `argc`, the executable's path, padding, then argv.
