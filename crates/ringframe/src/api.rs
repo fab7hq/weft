@@ -150,7 +150,7 @@ pub fn release_sync_with(
 /// Each session's first prompt that says something, by session id: what
 /// names an agent no Ask has titled. Keep one per workspace and ask it for
 /// the sessions listed: each file is read once, and again only when it changed.
-pub use crate::sessions::{FirstPrompts, title_of};
+pub use crate::sessions::{FirstPrompts, Titled, title_of};
 
 fn config_error(e: crate::config::ConfigError) -> Error {
     Error::Refused { code: "config.error".into(), detail: e.0 }
@@ -676,7 +676,7 @@ mod tests {
             assert_eq!(ledger(), before);
             assert_eq!(asks(ws).unwrap()[0]["submission"], "unobserved");
             let named = FirstPrompts::default().of(ws, &[("claude-code".into(), "s1".into())]);
-            assert_eq!(named["s1"], "Fix login.");
+            assert_eq!(named["s1"].title, "Fix login.");
             let bare = workspace(repo().path()).unwrap();
             let refused = observe_prompt(&bare, &seen, "hi").unwrap_err();
             assert_eq!(refused.code(), "workspace.uninitialized");

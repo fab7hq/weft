@@ -95,6 +95,20 @@ pub(crate) fn list_of(v: &Value, key: &str) -> Vec<String> {
 /// What a request is titled: the first line the person wrote, without the `--override '<json>'` or `[follow-up <id>]` a
 /// tool that runs RingFrame may put in front of it, cut to 72 characters.
 pub fn requested_title(source: &[u8]) -> String {
+    cut(&requested_line(source), 72)
+}
+
+/// `line` in at most `most` characters: one cut ends in an ellipsis.
+pub(crate) fn cut(line: &str, most: usize) -> String {
+    if line.chars().count() > most {
+        line.chars().take(most - 1).chain(['…']).collect()
+    } else {
+        line.to_string()
+    }
+}
+
+/// The line a request is titled by, whole.
+pub(crate) fn requested_line(source: &[u8]) -> String {
     let text = String::from_utf8_lossy(source);
     let mut rest = text.trim_start();
     if let Some(after) = rest.strip_prefix("--override '")
@@ -107,12 +121,7 @@ pub fn requested_title(source: &[u8]) -> String {
     {
         rest = rest[end + 1..].trim_start();
     }
-    let line = rest.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-    if line.chars().count() > 72 {
-        line.chars().take(71).chain(['…']).collect()
-    } else {
-        line.to_string()
-    }
+    rest.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
 }
 
 /// The command a host puts in front of a prompt for this capability: its

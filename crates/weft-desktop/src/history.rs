@@ -67,7 +67,8 @@ pub fn render(p: &HistoryProps) -> Element {
                 pane: r.pane,
             };
             let said = span(word("state.ended")).color(palette::MUTED);
-            one(title, &r.called(), &when(r.last), vec![said], open).on_click(to)
+            let whole = r.whole.as_deref().unwrap_or(title);
+            one((title, whole), &r.called(), &when(r.last), vec![said], open).on_click(to)
         })
         .collect();
     let mut any = !rows.is_empty();
@@ -95,7 +96,7 @@ pub fn render(p: &HistoryProps) -> Element {
             true => TreeAct::SelectWork { project, unit: id },
             false => TreeAct::SelectEval { project, eval: id },
         };
-        el = el.child(one(&r.title, &r.by, &when(r.at), said(r), open).on_click(to));
+        el = el.child(one((&r.title, &r.title), &r.by, &when(r.at), said(r), open).on_click(to));
     }
 
     if let Some(why) = c.refused.get(&Then::Past) {
@@ -129,14 +130,25 @@ fn said(r: &past::Row) -> Vec<Element> {
     std::iter::once(decided).chain(found.into_iter().flatten()).collect()
 }
 
-fn one(title: &str, by: &str, when: &str, said: Vec<Element>, selected: bool) -> Element {
+/// One row: its title, `whole` under the pointer.
+fn one(
+    (title, whole): (&str, &str),
+    by: &str,
+    when: &str,
+    said: Vec<Element>,
+    selected: bool,
+) -> Element {
     let name = div()
         .flex_row()
         .flex_1()
         .gap(5)
         .items_baseline()
         .style("min-width", "0")
-        .child(line(title).font_size(13).font_weight(if selected { 600 } else { 500 }))
+        .child(line(title).attr("title", whole).font_size(13).font_weight(if selected {
+            600
+        } else {
+            500
+        }))
         .child(line(format!("· {by}")).shrink_0().font_size(13).color(palette::DIM));
     let when = span(when).shrink_0().font_mono().font_size(11).color(palette::DIM);
     let first = div().self_stretch().flex_row().gap(10).items_baseline().child(name).child(when);

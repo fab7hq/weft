@@ -2,6 +2,7 @@
 //! what each session runs.
 
 use super::*;
+use ringframe::api::Titled;
 
 /// The agents of a project, what is known of each, and what clients were told
 /// of them.
@@ -113,7 +114,7 @@ type Stamp = Option<(std::time::SystemTime, u64)>;
 pub(super) struct FirstPrompts {
     kept: ringframe::api::FirstPrompts,
     /// Each record read: how it stood then, and the title it gave.
-    records: HashMap<String, (Stamp, Option<String>)>,
+    records: HashMap<String, (Stamp, Option<Titled>)>,
 }
 
 impl FirstPrompts {
@@ -122,7 +123,7 @@ impl FirstPrompts {
         root: &Path,
         (harnesses, accounts): (&weft_core::harness::Harnesses, &crate::accounts::Kept),
         sessions: &[(String, String)],
-    ) -> std::collections::BTreeMap<String, String> {
+    ) -> std::collections::BTreeMap<String, Titled> {
         let kept = ringframe::api::workspace(root).map(|ws| self.kept.of(&ws, sessions));
         let mut titles = kept.unwrap_or_default();
         let mut records = std::mem::take(&mut self.records);
@@ -151,7 +152,7 @@ impl FirstPrompts {
         h: Option<&weft_core::harness::Harness>,
         id: &str,
         was: Stamp,
-    ) -> (Stamp, Option<String>) {
+    ) -> (Stamp, Option<Titled>) {
         let Some((h, c)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
             return (None, None);
         };
@@ -170,7 +171,7 @@ impl FirstPrompts {
 
 /// A project's first prompts, as last read.
 pub(super) struct Firsts {
-    titles: std::collections::BTreeMap<String, String>,
+    titles: std::collections::BTreeMap<String, Titled>,
     /// Counts the times they changed.
     moves: u64,
     /// Its reader, here between reads and away during one.
@@ -192,7 +193,7 @@ impl Default for Firsts {
 impl Firsts {
     /// What a session is called: its first prompt, shortened.
     pub(super) fn title(&self, session: &str) -> Option<String> {
-        self.titles.get(session).cloned()
+        self.titles.get(session).map(|t| t.title.clone())
     }
 }
 
@@ -239,7 +240,7 @@ impl Session {
         &mut self,
         at: usize,
         reader: FirstPrompts,
-        titles: std::collections::BTreeMap<String, String>,
+        titles: std::collections::BTreeMap<String, Titled>,
     ) {
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
         let firsts = &mut p.roster.first_prompts;
@@ -337,7 +338,10 @@ impl Session {
         for r in &mut rows {
             r.account = all.shown(&r.harness, account(r));
         }
-        weft_core::sessions::first_prompt_titles(&mut rows, &p.roster.first_prompts.titles);
+        let firsts = &p.roster.first_prompts.titles;
+        weft_core::sessions::first_prompt_titles(&mut rows, |id| {
+            firsts.get(id).map(|t| (t.title.clone(), t.whole.clone()))
+        });
         let built = Some(from(p));
         let index = &mut p.roster.index;
         if rows != index.rows {

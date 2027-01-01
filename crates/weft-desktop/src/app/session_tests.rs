@@ -1277,6 +1277,19 @@ fn an_agent_is_called_by_its_title_and_by_its_app_while_it_has_none() {
     let field = shown.find_layer("composer").unwrap();
     let said = field.children[0].children[1].children[0].placeholder.as_deref();
     assert_eq!(said, Some(format!("Message {long}…").as_str()));
+    // The pointer shows the whole sentence, on its tab and in the list.
+    let sentence = format!("{long} 2026, and say who made it");
+    app.store.clients[0].sessions.last_mut().unwrap().whole = Some(sentence.clone());
+    let shown = app.render();
+    let pointed = |el: &Element| {
+        let of = |e: &Element| e.attrs.iter().find(|(k, _)| k == "title").map(|(_, v)| v.clone());
+        el.children.iter().find_map(of)
+    };
+    let tab = &shown.find_layer("tabs").unwrap().children[0];
+    assert_eq!(pointed(tab).as_ref(), Some(&sentence));
+    let row = shown.find_layer(&format!("row agent claude {long}…")).unwrap();
+    let name = row.find_layer("agent name").unwrap();
+    assert!(name.attrs.contains(&("title".into(), sentence)), "{:?}", name.attrs);
     app.dispatch(PaneAct::SplitRight(0));
     let bar = text(&app.render(), "split toolbar");
     assert!(bar.starts_with(&format!("2 PANES · ACTIVE: {long}")), "{bar}");

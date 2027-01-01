@@ -291,7 +291,7 @@ enum Wake {
     FirstPrompts {
         project: usize,
         reader: agents::FirstPrompts,
-        titles: std::collections::BTreeMap<String, String>,
+        titles: std::collections::BTreeMap<String, ringframe::api::Titled>,
     },
     /// Receipts too old to keep were removed from disk.
     Pruned(Vec<PathBuf>),

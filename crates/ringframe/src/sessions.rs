@@ -161,7 +161,7 @@ pub fn observe_prompt(
 /// prompt, and again only when its time or size changed.
 #[derive(Debug, Default)]
 pub struct FirstPrompts {
-    read: HashMap<(String, String), (SystemTime, u64, Option<String>)>,
+    read: HashMap<(String, String), (SystemTime, u64, Option<Titled>)>,
 }
 
 impl FirstPrompts {
@@ -172,7 +172,7 @@ impl FirstPrompts {
         &mut self,
         ws: &Workspace,
         sessions: &[(String, String)],
-    ) -> BTreeMap<String, String> {
+    ) -> BTreeMap<String, Titled> {
         let base = ws.rf_dir().join("sessions");
         let mut kept = HashMap::with_capacity(sessions.len());
         let mut out = BTreeMap::new();
@@ -198,13 +198,25 @@ impl FirstPrompts {
     }
 }
 
+/// What a session is called: a title as an Ask's is, and the line it was cut
+/// from when it was cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Titled {
+    pub title: String,
+    pub whole: Option<String>,
+}
+
+/// The most characters kept of a line a title was cut from: a first prompt
+/// may be a pasted file of one line.
+const WHOLE: usize = 500;
+
 /// A name that is one folder of the path: never `..`, never a separator.
 fn segment(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 /// One `prompts.jsonl`'s first prompt with words, read only up to it.
-fn first_prompt(host: &str, path: &Path) -> Option<String> {
+fn first_prompt(host: &str, path: &Path) -> Option<Titled> {
     use std::io::BufRead;
     let file = std::fs::File::open(path).ok()?;
     let words = std::io::BufReader::new(file)
@@ -215,7 +227,7 @@ fn first_prompt(host: &str, path: &Path) -> Option<String> {
             let text = row["text"].as_str()?;
             words_of(unwrapped(host, text).unwrap_or(text))
         })?;
-    Some(crate::ask::requested_title(words.as_bytes()))
+    Some(titled(&words))
 }
 
 /// The prompt inside the host's paste wrapper, when the whole prompt is one:
@@ -238,8 +250,15 @@ fn unwrapped<'a>(host: &str, prompt: &'a str) -> Option<&'a str> {
 
 /// What a session is called by this prompt of its person; none when it says
 /// nothing but a command.
-pub fn title_of(prompt: &str) -> Option<String> {
-    Some(crate::ask::requested_title(words_of(prompt)?.as_bytes()))
+pub fn title_of(prompt: &str) -> Option<Titled> {
+    Some(titled(&words_of(prompt)?))
+}
+
+fn titled(words: &str) -> Titled {
+    let line = crate::ask::requested_line(words.as_bytes());
+    let title = crate::ask::requested_title(words.as_bytes());
+    let whole = (line != title).then(|| crate::ask::cut(&line, WHOLE));
+    Titled { title, whole }
 }
 
 /// A prompt's words: without a leading `/command` or `$skill` (Codex names
@@ -338,14 +357,26 @@ mod tests {
             ]
             .map(|(h, s)| (h.to_string(), s.to_string()));
             let firsts = FirstPrompts::default().of(&ws, &listed);
-            assert_eq!(firsts["s1"], "fix the login redirect", "a command alone is skipped");
-            assert_eq!(firsts["s2"], "why does CI fail on main", "its command dropped");
+            assert_eq!(firsts["s1"].title, "fix the login redirect", "a command alone is skipped");
+            assert_eq!(firsts["s2"].title, "why does CI fail on main", "its command dropped");
             assert!(!firsts.contains_key("s3"), "a prompt kept without its text names nothing");
-            assert_eq!(firsts["s4"].chars().count(), 72, "cut as an Ask's title is");
-            assert!(firsts["s4"].ends_with('…'));
-            assert_eq!(firsts["s5"], "$5 for lunch", "a skill alone is skipped, a sum is not");
+            assert_eq!(firsts["s4"].title.chars().count(), 72, "cut as an Ask's title is");
+            assert!(firsts["s4"].title.ends_with('…'));
+            assert_eq!(firsts["s1"].whole, None, "not cut");
+            let whole = "word ".repeat(30);
             assert_eq!(
-                firsts["s6"], "Read the charts.",
+                firsts["s4"].whole.as_deref(),
+                Some(whole.trim()),
+                "the line it was cut from"
+            );
+            let pasted = title_of(&"a".repeat(5_000)).unwrap().whole.unwrap();
+            assert_eq!(pasted.chars().count(), WHOLE, "one pasted line has an end");
+            assert_eq!(
+                firsts["s5"].title, "$5 for lunch",
+                "a skill alone is skipped, a sum is not"
+            );
+            assert_eq!(
+                firsts["s6"].title, "Read the charts.",
                 "a paste named by its words, not its wrapper"
             );
         });
@@ -363,17 +394,17 @@ mod tests {
             let mut firsts = FirstPrompts::default();
             let read = firsts.of(&ws, &listed);
             assert_eq!(read.len(), 1, "only the sessions asked about: {read:?}");
-            assert_eq!(read["s1"], "fix the login redirect");
+            assert_eq!(read["s1"].title, "fix the login redirect");
             // Other words in a file of the same time and size: it is not read again.
             let was = std::fs::metadata(&path).unwrap().modified().unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             std::fs::write(&path, text.replace("login", "LOGIN")).unwrap();
             let file = std::fs::File::options().write(true).open(&path).unwrap();
             file.set_modified(was).unwrap();
-            assert_eq!(firsts.of(&ws, &listed)["s1"], "fix the login redirect");
+            assert_eq!(firsts.of(&ws, &listed)["s1"].title, "fix the login redirect");
             // Its size changed: read again.
             std::fs::write(&path, text.replace("login", "sign-in")).unwrap();
-            assert_eq!(firsts.of(&ws, &listed)["s1"], "fix the sign-in redirect");
+            assert_eq!(firsts.of(&ws, &listed)["s1"].title, "fix the sign-in redirect");
             // Gone, it names nothing.
             std::fs::remove_file(&path).unwrap();
             assert!(firsts.of(&ws, &listed).is_empty());

@@ -335,7 +335,13 @@ fn render_project_row(root: &Path, proj: &Project, selected: bool) -> Element {
                 .color(palette::MUTED)
                 .text(caret(proj.folded)),
         )
-        .child(div().flex_1().font_weight(600).font_size(14).text(proj.name.clone()));
+        .child(
+            line(proj.name.clone())
+                .attr("title", proj.name.clone())
+                .flex_1()
+                .font_weight(600)
+                .font_size(14),
+        );
     // Folded, a project still says what waits in it.
     if proj.folded && proj.needs > 0 {
         el = el.child(
@@ -523,6 +529,7 @@ fn render_team_row(
         .child(div().shrink_0().font_mono().font_size(11).color(colour).text(shape))
         .child(
             line(team.title.clone())
+                .attr("title", team.title.clone())
                 .flex_1()
                 .font_size(13)
                 .font_weight(if selected { 600 } else { 400 })
@@ -608,7 +615,10 @@ fn agent_row(
         (Some(_), false) => palette::MUTED,
         (None, false) => palette::DIM,
     };
-    let name = line(a.title.clone().unwrap_or_else(|| a.called.clone()))
+    let named = a.title.as_ref().unwrap_or(&a.called);
+    // Cut, it is whole under the pointer.
+    let name = line(named.clone())
+        .attr("title", a.whole.as_ref().unwrap_or(named).clone())
         .layer("agent name")
         .font_size(13)
         .style("line-height", "18px")

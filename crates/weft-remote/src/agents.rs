@@ -502,10 +502,14 @@ impl Project {
 
     /// A session as AGENTS sends it (remote.md §6 `Agent`).
     fn agent_json(&self, r: &weft_core::sessions::Row) -> Value {
-        json!({"session": r.id, "harness": r.harness, "called": r.called(),
+        let mut told = json!({"session": r.id, "harness": r.harness, "called": r.called(),
                "state": r.state, "turn": r.turn,
                "title": r.title, "started": r.started, "at": r.last, "asks": r.asks,
-               "resumable": r.resumable, "agent": r.pane.map(|p| agent_id(&self.key, p))})
+               "resumable": r.resumable, "agent": r.pane.map(|p| agent_id(&self.key, p))});
+        if let Some(whole) = &r.whole {
+            told["whole"] = json!(whole);
+        }
+        told
     }
 
     /// The call that resumes a session by its id: one the
@@ -549,6 +553,7 @@ impl Project {
             state: r.state,
             turn: r.turn,
             title: r.title.clone(),
+            whole: r.whole.clone(),
             started: r.started,
             at: r.last,
             asks: r.asks,
@@ -1223,5 +1228,8 @@ mod tests {
         assert_eq!(p.session_row("s057").map(|r| r.harness.as_str()), Some("codex"));
         assert!(p.resume("codex", "s057").is_ok(), "an earlier session read is resumed");
         assert!(p.session_row("s200").is_none(), "one never read");
+        let mut cut = weft_core::sessions::Row::clone(p.session_row("s057").unwrap());
+        cut.whole = Some("the whole line".into());
+        assert_eq!(p.agent_json(&cut)["whole"], "the whole line", "told when its title was cut");
     }
 }

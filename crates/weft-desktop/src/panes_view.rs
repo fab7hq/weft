@@ -226,6 +226,14 @@ fn agent_name(client: Option<&ProjectClient>, pane: u32, app: &str) -> String {
     title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(app).to_string()
 }
 
+/// An agent's name as it is under the pointer: the line its title was cut
+/// from, else its name.
+fn whole_name(client: Option<&ProjectClient>, tab: &SavedPaneTab, name: &str) -> String {
+    let client = client.filter(|c| crate::team::pane_of(&c.weaves, tab.pane).is_none());
+    let whole = client.and_then(|c| c.row_of(tab.pane)?.whole.clone());
+    whole.unwrap_or_else(|| name.to_string())
+}
+
 /// An agent's name, as its tab says it.
 pub fn tab_name(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<String> {
     let i = resolve_tab_info(clients, tab)?;
@@ -466,7 +474,8 @@ fn tab_el(pane: &Pane, t_idx: usize, tab: &SavedPaneTab) -> Element {
     }
     // A long name is cut, and whole under the pointer.
     let name = crate::tree_view::line(label.clone()).style("max-width", "180px");
-    el = el.child(name.attr("title", label.clone()));
+    let client = pane.props.clients.iter().find(|c| c.root == tab.project);
+    el = el.child(name.attr("title", whole_name(client, tab, &label)));
     // A job on its agent, such as a send, breathes beside its name.
     let busy = pane
         .props

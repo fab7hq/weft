@@ -109,6 +109,9 @@ pub struct Row {
     /// The title of the latest Ask made in it.
     #[serde(default)]
     pub title: Option<String>,
+    /// The line its title was cut from, when it was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<String>,
     /// How many Asks were made in it.
     pub asks: usize,
     /// The Weft pane that holds it, running or ended, until that is closed.
@@ -130,6 +133,7 @@ impl Row {
             started: at,
             last: at,
             title: None,
+            whole: None,
             asks: 0,
             pane: None,
             resumable: true,
@@ -188,6 +192,7 @@ pub fn index(
             started: s.first,
             last: used.unwrap_or(s.first),
             title: None,
+            whole: None,
             asks: 0,
             pane: None,
             resumable: used.is_some(),
@@ -305,10 +310,15 @@ pub fn apply(rows: &mut Vec<Row>, changed: &[Row], gone: &[String]) {
 }
 
 /// Rows no Ask has titled take their session's first prompt, as RingFrame
-/// titles it (`firsts`, by session id).
-pub fn first_prompt_titles(rows: &mut [Row], firsts: &std::collections::BTreeMap<String, String>) {
+/// titles it: `first` says a session's title, and the line it was cut from
+/// when it was cut.
+pub fn first_prompt_titles(
+    rows: &mut [Row],
+    first: impl Fn(&str) -> Option<(String, Option<String>)>,
+) {
     for row in rows.iter_mut().filter(|r| r.title.is_none()) {
-        row.title = firsts.get(&row.id).cloned();
+        let Some((title, whole)) = first(&row.id) else { continue };
+        (row.title, row.whole) = (Some(title), whole);
     }
 }
 
@@ -547,6 +557,7 @@ mod tests {
                 started: NOON,
                 last: NOON + 5 * MIN,
                 title: Some("fix login".into()),
+                whole: None,
                 asks: 2,
                 pane: None,
                 resumable: true,
@@ -567,13 +578,17 @@ mod tests {
             &units,
             DEAD,
         );
-        let firsts = [("s1", "the first prompt"), ("c1", "why does CI fail on main")]
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .into();
-        first_prompt_titles(&mut rows, &firsts);
+        first_prompt_titles(&mut rows, |id| match id {
+            "s1" => Some(("the first pro…".into(), Some("the first prompt".into()))),
+            "c1" => Some(("why does CI…".into(), Some("why does CI fail on main".into()))),
+            _ => None,
+        });
         let title = |id: &str| rows.iter().find(|r| r.id == id).and_then(|r| r.title.clone());
+        let whole = |id: &str| rows.iter().find(|r| r.id == id).and_then(|r| r.whole.clone());
         assert_eq!(title("s1").as_deref(), Some("fix login"), "an Ask's title wins");
-        assert_eq!(title("c1").as_deref(), Some("why does CI fail on main"));
+        assert_eq!(whole("s1"), None, "the first prompt is not what it is called by");
+        assert_eq!(title("c1").as_deref(), Some("why does CI…"));
+        assert_eq!(whole("c1").as_deref(), Some("why does CI fail on main"));
     }
 
     /// An app's own terminal and its session with no terminal each start a new one while nothing was
@@ -630,6 +645,7 @@ mod tests {
                 started: NOON - MIN,
                 last: NOON - MIN,
                 title: None,
+                whole: None,
                 asks: 0,
                 pane: Some(5),
                 resumable: false,

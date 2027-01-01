@@ -63,6 +63,9 @@ pub struct Agent {
     pub turn: Option<Turn>,
     /// Its latest Ask's title; none reads "no Ask yet".
     pub title: Option<String>,
+    /// The line its title was cut from, when it was cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole: Option<String>,
     /// When it was first heard of, in milliseconds since the epoch.
     pub started: i64,
     /// When it was last used, in milliseconds since the epoch.
@@ -180,6 +183,7 @@ fn agent(f: &Facts, s: &crate::sessions::Row) -> Agent {
         state: s.state,
         turn,
         title: s.title.clone(),
+        whole: s.whole.clone(),
         started: s.started,
         at: s.last,
         asks: s.asks,
