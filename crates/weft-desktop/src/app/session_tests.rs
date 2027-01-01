@@ -1271,6 +1271,12 @@ fn an_agent_is_called_by_its_title_and_by_its_app_while_it_has_none() {
     let field = shown.find_layer("composer").unwrap();
     let said = field.children[0].children[1].children[0].placeholder.as_deref();
     assert_eq!(said, Some(format!("Message {long}…").as_str()));
+    // A title already shortened ends once.
+    app.store.clients[0].sessions.last_mut().unwrap().title = Some(format!("{long}…"));
+    let shown = app.render();
+    let field = shown.find_layer("composer").unwrap();
+    let said = field.children[0].children[1].children[0].placeholder.as_deref();
+    assert_eq!(said, Some(format!("Message {long}…").as_str()));
     app.dispatch(PaneAct::SplitRight(0));
     let bar = text(&app.render(), "split toolbar");
     assert!(bar.starts_with(&format!("2 PANES · ACTIVE: {long}")), "{bar}");

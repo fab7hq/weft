@@ -133,7 +133,8 @@ fn words_field(f: &Foot, asks: bool) -> Element {
         false => {
             let to = match f.coach_of {
                 Some(team) => format!("{team} · {}", word("team.coach_name")),
-                None => f.called.to_string(),
+                // A title Weft shortened ends as the words here do: once.
+                None => f.called.trim_end_matches('…').to_string(),
             };
             input_el(Focus::Message)
                 .placeholder(fill("composer.placeholder", &[("to", &to)]))
