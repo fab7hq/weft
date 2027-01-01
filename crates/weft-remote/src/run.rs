@@ -328,6 +328,8 @@ struct Running {
 
 /// Run until told to stop, or the daemon goes.
 pub fn serve(settings: Settings) -> anyhow::Result<()> {
+    // Before the daemon hears of it: the daemon listens to the last that spoke.
+    let _only = store::only_one(&store::remote_dir(&settings.weft)?)?;
     let (tx, rx) = channel();
     let mut remote = Remote::start(settings, tx)?;
     remote.run(rx);

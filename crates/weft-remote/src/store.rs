@@ -18,6 +18,23 @@ pub fn remote_dir(weft: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// The one `weft remote` of this folder: no other starts until this is dropped
+/// or its process ends. One that is just ending is waited for, a moment.
+pub fn only_one(dir: &Path) -> anyhow::Result<std::fs::File> {
+    let path = dir.join("running.lock");
+    let file = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    for _ in 0..10 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::Error(why)) => return Err(why.into()),
+        }
+    }
+    anyhow::bail!("Remote is already running. Turn it on and off in Weft.")
+}
+
 /// Write a file whole, readable by its owner only.
 pub fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
