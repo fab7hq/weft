@@ -94,9 +94,13 @@ pub trait Outside: Send + Sync {
     fn voices(&self) -> crate::voice::packs::Source {
         Default::default()
     }
-    /// What reads speech in place of what the person set, in a test's world.
+    /// What reads speech in place of the languages here, in a test's world.
     fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
         None
+    }
+    /// What tells speech from silence, from its file.
+    fn ear(&self, file: &Path) -> Option<crate::voice::quiet::Ear> {
+        crate::voice::quiet::ear(file)
     }
     /// Run `weft remote` until it ends (remote.md D10).
     fn remote(&self) -> std::io::Result<ExitStatus>;
@@ -108,11 +112,20 @@ pub trait Outside: Send + Sync {
 pub type Shared = Arc<dyn Outside>;
 
 /// The machine Weft runs on.
-pub struct Machine;
+#[derive(Default)]
+pub struct Machine {
+    reads: Option<Arc<dyn crate::voice::Reads>>,
+}
 
 pub fn machine() -> Shared {
     let _ = started_as();
-    Arc::new(Machine)
+    Arc::new(Machine::default())
+}
+
+/// This machine, with speech read by `reads`: a test has no language.
+pub fn machine_that_reads(reads: Arc<dyn crate::voice::Reads>) -> Shared {
+    let _ = started_as();
+    Arc::new(Machine { reads: Some(reads) })
 }
 
 /// This program's real path, links followed, as it was the first time this
@@ -312,6 +325,10 @@ impl Outside for Machine {
         }
     }
 
+    fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
+        self.reads.clone()
+    }
+
     /// This same program, as `weft remote`: the daemon is `weft --serve`.
     /// Its own version's file, as it was when the daemon started, so a
     /// `weft` pointed at a newer version since is not it.
@@ -396,7 +413,7 @@ impl Default for Fixed {
             people: None,
             offers: Arc::default(),
             silent: Vec::new(),
-            voices: Default::default(),
+            voices: crate::voice::packs::Source { first: None, ..Default::default() },
             slow: None,
             reads: None,
             calls: Arc::default(),
@@ -682,6 +699,11 @@ impl Outside for Fixed {
         self.reads.clone()
     }
 
+    /// The first sample of a part says whether it is speech.
+    fn ear(&self, _file: &Path) -> Option<crate::voice::quiet::Ear> {
+        Some(Box::new(|part| part[0]))
+    }
+
     fn remote(&self) -> std::io::Result<ExitStatus> {
         self.remote_runs.lock().expect("runs").push(std::time::Instant::now());
         Ok(ExitStatus::from_raw(1 << 8))
@@ -742,11 +764,16 @@ mod tests {
     fn a_program_that_never_ends_is_stopped_at_its_limit() {
         let started = std::time::Instant::now();
         let limit = std::time::Duration::from_millis(300);
-        let said = Machine.run("/bin/sh", &["-c", "sleep 30"], None, limit);
+        let said = Machine::default().run("/bin/sh", &["-c", "sleep 30"], None, limit);
         assert_eq!(said.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
         let within = std::time::Duration::from_secs(5);
-        let said = Machine.run("/bin/sh", &["-c", "echo hi; echo no >&2; exit 3"], None, within);
+        let said = Machine::default().run(
+            "/bin/sh",
+            &["-c", "echo hi; echo no >&2; exit 3"],
+            None,
+            within,
+        );
         let said = said.unwrap();
         assert_eq!(
             (said.status.code(), &said.stdout[..], &said.stderr[..]),
@@ -767,9 +794,15 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         std::fs::write(root.join("rf/stray.json"), "not a folder").unwrap();
-        assert_eq!(Machine.newest(&root.join("rf/*/plugin.json")).as_deref(), Some("new"));
-        assert_eq!(Machine.newest(&root.join("rf/aaa/plugin.json")).as_deref(), Some("old"));
-        assert_eq!(Machine.newest(&root.join("rf/*/missing.json")), None);
+        assert_eq!(
+            Machine::default().newest(&root.join("rf/*/plugin.json")).as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            Machine::default().newest(&root.join("rf/aaa/plugin.json")).as_deref(),
+            Some("old")
+        );
+        assert_eq!(Machine::default().newest(&root.join("rf/*/missing.json")), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

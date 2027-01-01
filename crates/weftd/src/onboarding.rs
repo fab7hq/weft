@@ -385,13 +385,13 @@ mod tests {
         }
         let (harnesses, unread) = Harnesses::read(files);
         assert!(unread.is_empty(), "{unread:?}");
-        let opened = pending(&Machine, (&harnesses, &Kept::default()));
+        let opened = pending(&Machine::default(), (&harnesses, &Kept::default()));
         assert!(opened.pending_release);
         assert!(opened.rows.iter().all(|r| r.state == State::Checking), "{:?}", opened.rows);
 
         let mut seen = Vec::new();
         let Looked { view, states, .. } = look_as_they_answer(
-            &Machine,
+            &Machine::default(),
             (&harnesses, &Kept::default()),
             &Ok(serde_json::json!({})),
             &WeftCheck::default(),
@@ -445,7 +445,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weft-setup-version-{}", std::process::id()));
         let harnesses = Harnesses(vec![stub(&dir)]);
         let Looked { view, .. } = look(
-            &Machine,
+            &Machine::default(),
             (&harnesses, &Kept::default()),
             &Ok(serde_json::json!({})),
             &WeftCheck::default(),
@@ -461,7 +461,7 @@ mod tests {
         let h = stub(&dir);
         let harnesses = Harnesses(vec![h.clone()]);
         let Looked { view: v, .. } = look(
-            &Machine,
+            &Machine::default(),
             (&harnesses, &Kept::default()),
             &Err("offline".into()),
             &WeftCheck::default(),
@@ -469,13 +469,13 @@ mod tests {
         assert_eq!(v.rows[0].state, State::NotSetUp);
         let mut seen = Vec::new();
         assert_eq!(
-            run(&Machine, &h, None, None, |s, of| seen.push((s, of))),
+            run(&Machine::default(), &h, None, None, |s, of| seen.push((s, of))),
             None,
             "no step failed"
         );
         assert_eq!(seen, [(State::Running(format!("{} install", h.program)), (1, 1))]);
         let Looked { view: v, states, .. } = look(
-            &Machine,
+            &Machine::default(),
             (&harnesses, &Kept::default()),
             &Err("offline".into()),
             &WeftCheck::default(),
@@ -485,7 +485,7 @@ mod tests {
         let mut gone = h;
         gone.program = dir.join("nothing-here").display().to_string();
         let Looked { view: v, .. } = look(
-            &Machine,
+            &Machine::default(),
             (&Harnesses(vec![gone]), &Kept::default()),
             &Err("offline".into()),
             &WeftCheck::default(),

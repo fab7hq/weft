@@ -1,55 +1,28 @@
-//! Settings › Voice: what reads the person's speech, the languages this
-//! computer reads, and the service that reads it in their place.
+//! Settings › Voice: the languages this computer reads speech in.
 
-use serde_json::json;
-use weft_core::voice::{By, Row, Service, State, View, fault_word, megabytes};
+use weft_core::voice::{Row, State, View, megabytes};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use super::settings::{Segment, group, link, segments};
+use super::settings::{group, link};
 use crate::action::{Focus, SheetAct};
 use crate::gpui::{Element, div, input_el, palette};
 use crate::icons::Icon;
 use crate::ui::{Size, Tone, button, icon_only};
 
-fn key(of: &str) -> Vec<String> {
-    ["voice", of].map(String::from).to_vec()
+/// The field a language is looked for in.
+fn find() -> Vec<String> {
+    ["voice", "find"].map(String::from).to_vec()
 }
 
 pub(super) fn render(props: &SheetProps) -> Element {
     let page = div().layer("voice settings").self_stretch().flex_col();
     let Some(v) = props.links().find_map(|c| c.voice.as_ref()) else { return page };
-    let page = page.child(read_by(v));
-    match v.by {
-        By::Computer => languages(props, v, page),
-        By::Service => service(props, &v.service, page),
-    }
-}
-
-/// What reads it, and where the person's voice goes with that.
-fn read_by(v: &View) -> Element {
-    let choice = |by: By, id: &str, name| Segment {
-        layer: format!("voice by {id}"),
-        name: word(name),
-        on: v.by == by,
-        act: SheetAct::Choose { key: key("by"), value: Some(json!(by)) }.into(),
-    };
-    let both = [
-        choice(By::Computer, "computer", "voice.computer"),
-        choice(By::Service, "service", "voice.a_service"),
-    ];
-    let (said, ink) = match v.by {
-        By::Computer => (word("voice.stays").to_string(), palette::MUTED),
-        By::Service => (fill("voice.sent_to", &[("host", &v.service.host)]), palette::AMBER),
-    };
-    let label = div()
-        .flex_1()
-        .flex_col()
-        .gap(2)
-        .style("min-width", "0")
-        .child(div().font_size(14).text(word("voice.read_by")))
-        .child(div().layer("where voice goes").font_size(12).color(ink).text(said));
-    row("setting Voice by").child(label).child(segments(word("voice.read_by"), both))
+    let finds = props.setting_editing == Some(&find());
+    let add = link("add language", SheetAct::EditSetting(find()), word("voice.add"));
+    page.child(group(word("voice.languages"), (!finds).then_some(add)))
+        .children(v.added().map(language))
+        .children(finds.then(|| finder(props, v)))
 }
 
 fn row(layer: impl Into<String>) -> Element {
@@ -69,14 +42,6 @@ fn size(bytes: u64) -> String {
 
 fn number(said: String) -> Element {
     div().shrink_0().font_mono().font_size(12).color(palette::MUTED).text(said)
-}
-
-fn languages(props: &SheetProps, v: &View, page: Element) -> Element {
-    let finds = props.setting_editing == Some(&key("find"));
-    let add = link("add language", SheetAct::EditSetting(key("find")), word("voice.add"));
-    page.child(group(word("voice.languages"), (!finds).then_some(add)))
-        .children(v.added().map(language))
-        .children(finds.then(|| finder(props, v)))
 }
 
 /// A language's pack: here, on its way, or not downloaded.
@@ -124,7 +89,26 @@ fn language(p: &Row) -> Element {
 
 /// The languages to add that match what is typed.
 fn finder(props: &SheetProps, v: &View) -> Element {
-    let field = typed(props).aria_label(word("voice.find"));
+    // In a row, words that are given no width show none.
+    let words = input_el(Focus::Setting)
+        .flex_1()
+        .style("min-width", "0")
+        .placeholder(word("voice.find"))
+        .text(props.setting_text.to_string())
+        .font_size(13);
+    let field = div()
+        .layer("setting value")
+        .aria_label(word("voice.find"))
+        .flex_1()
+        .style("min-width", "0")
+        .h(34)
+        .flex_row()
+        .items_center()
+        .pad(0, 10)
+        .bg(palette::SURFACE)
+        .border(palette::BLUE_BORDER)
+        .font_size(13)
+        .child(words);
     let close = icon_only("close languages", Icon::Close, word("act.close"));
     let found = v.find(props.setting_text);
     let none = found.is_empty().then(|| {
@@ -171,80 +155,4 @@ fn finder(props: &SheetProps, v: &View) -> Element {
         )
         .child(rows);
     div().self_stretch().flex_col().style("padding-top", "12px").child(panel)
-}
-
-fn typed(props: &SheetProps) -> Element {
-    field(palette::BLUE_BORDER)
-        .layer("setting value")
-        .child(input_el(Focus::Setting).text(props.setting_text.to_string()).font_size(13))
-}
-
-fn field(line: &str) -> Element {
-    div()
-        .flex_1()
-        .style("min-width", "0")
-        .h(34)
-        .flex_row()
-        .items_center()
-        .pad(0, 10)
-        .bg(palette::SURFACE)
-        .border(line)
-        .font_size(13)
-}
-
-fn service(props: &SheetProps, s: &Service, page: Element) -> Element {
-    let named = |of: &str, name: &'static str| {
-        let label = div().w(110).shrink_0().font_size(14).text(word(name));
-        row(format!("voice {of}")).child(label)
-    };
-    let set = |of: &str, name, now: &str| {
-        let field = match props.setting_editing == Some(&key(of)) {
-            true => typed(props),
-            false => field(palette::LINE_HOVER)
-                .layer(format!("voice {of} field"))
-                .role("textbox")
-                .aria_label(word(name))
-                .on_click(SheetAct::EditSetting(key(of)))
-                .style("white-space", "nowrap")
-                .style("overflow", "hidden")
-                .text(now.to_string()),
-        };
-        named(of, name).child(field.font_mono())
-    };
-    let replace = |says| link("type key", SheetAct::EditSetting(key("key")), word(says));
-    let spoken = named("key", "voice.key");
-    let spoken = match (props.setting_editing == Some(&key("key")), s.key) {
-        (true, _) => spoken.child(typed(props).font_mono()),
-        (false, true) => {
-            let bin = icon_only("remove key", Icon::Bin, word("voice.key_remove"));
-            let saved = div().flex_1().font_size(14).color(palette::DIM);
-            spoken
-                .child(saved.text(word("voice.key_saved")))
-                .child(replace("voice.key_replace"))
-                .child(bin.on_click(SheetAct::VoiceNoKey))
-        }
-        (false, false) => spoken.child(div().flex_1()).child(replace("voice.key_add")),
-    };
-    let (said, ink) = match s.test.as_deref() {
-        None => ("", palette::TEXT),
-        Some("testing") => (word("voice.testing"), palette::MUTED),
-        Some("works") => (word("voice.works"), palette::TEAL),
-        Some(code) => (fault_word(code), palette::AMBER),
-    };
-    let test = button("btn Test", word("voice.test"), SheetAct::VoiceTest, Tone::Plain, Size::Row);
-    page.child(group(word("voice.service"), None))
-        .child(set("address", "voice.address", &s.address))
-        .child(set("model", "voice.model", &s.model))
-        .child(spoken)
-        .child(
-            div()
-                .layer("voice test")
-                .self_stretch()
-                .flex_row()
-                .items_center()
-                .gap(12)
-                .pad(10, 0)
-                .child(div().layer("voice tested").flex_1().font_size(14).color(ink).text(said))
-                .child(test),
-        )
 }

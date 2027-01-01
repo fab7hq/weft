@@ -273,12 +273,9 @@ pub enum SheetAct {
     Toggle(Setting),
     /// A setting's choices shown, or hidden again, by its key.
     OpenChoice(Vec<String>),
-    /// Settings › Voice: a language's pack added or removed, by its id; the
-    /// service tried, and its key removed.
+    /// Settings › Voice: a language's pack added or removed, by its id.
     VoiceAdd(String),
     VoiceRemove(String),
-    VoiceTest,
-    VoiceNoKey,
     /// The step Settings shows, and the app its command is for.
     StepShown(Step),
     StepApp(String),

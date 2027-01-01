@@ -89,10 +89,7 @@ impl Call {
             | Call::StartSession { .. }
             | Call::Session { .. } => true,
             Call::Setup { act, .. } => act != "look",
-            Call::Voice(act) => {
-                use VoiceAct as V;
-                matches!(act, V::Add(_) | V::Remove(_) | V::Key(_) | V::Test)
-            }
+            Call::Voice(act) => matches!(act, VoiceAct::Add(_) | VoiceAct::Remove(_)),
             Call::Weave { verb, .. } => {
                 use WeaveVerb as V;
                 !matches!(verb, V::Check { .. } | V::Status { .. } | V::Making)
@@ -318,10 +315,10 @@ impl Event {
             Event::Session { state } => ("session.state", state.clone()),
             Event::Said { pane, said } => ("session.said", json!({"pane": pane, "said": said})),
             Event::Voice { view } => ("voice", json!({"view": view})),
-            Event::Heard { listening, text, open, done, fault } => (
+            Event::Heard { listening, text, open, closed, done, fault } => (
                 "heard",
-                json!({"listening": listening, "text": text, "open": open, "done": done,
-                       "fault": fault}),
+                json!({"listening": listening, "text": text, "open": open, "closed": closed,
+                       "done": done, "fault": fault}),
             ),
             Event::Update { version } => ("update.waiting", json!({"version": version})),
             Event::Remote { view } => ("remote", json!({"view": view})),
@@ -386,6 +383,7 @@ impl Event {
                 listening: n("listening")?,
                 text: s("text")?,
                 open: s("open")?,
+                closed: p.get("closed")?.as_bool()?,
                 done: p.get("done")?.as_bool()?,
                 fault: s("fault"),
             },

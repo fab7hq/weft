@@ -93,8 +93,8 @@ impl Remote {
                 self.to_devices(&json!({"type": "voice", "voice": self.voice}));
             }
             Heard::Event(_, Event::Voice { .. }) => {}
-            Heard::Event(_, Event::Heard { listening, text, open, done, fault }) => {
-                self.heard(listening, text, open, done, fault);
+            Heard::Event(_, Event::Heard { listening, text, open, closed, done, fault }) => {
+                self.heard(listening, (text, open), (closed, done), fault);
             }
             Heard::Event(_, Event::Update { version }) => {
                 if version != self.update {

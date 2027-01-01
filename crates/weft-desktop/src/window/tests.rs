@@ -243,6 +243,27 @@ fn an_input_method_is_told_a_place_past_what_was_painted() {
 
 /// What an input method does, as macOS hands it over: a composing draft,
 /// marked and replaced as it changes, then the committed characters.
+/// A field in a row is as wide as its box: with no width it draws no words.
+#[test]
+fn the_words_typed_to_find_a_language_are_drawn() {
+    windowed(|cx| {
+        let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+        {
+            let mut g = shared.lock().unwrap();
+            g.app.store.clients[0].voice = Some(Default::default());
+            let tab = crate::action::SettingsTab::Voice;
+            g.app.places.open(crate::app::ActiveSheet::Settings { tab });
+            let find = vec!["voice".to_string(), "find".to_string()];
+            g.app.dispatch(SheetAct::EditSetting(find));
+            g.app.setting_field_mut().unwrap().set_text("engl");
+        }
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let drawn = view.read_with(cx, |v, _| v.painted.borrow().bounds);
+        assert!(drawn.is_some_and(|b| b.size.width > px(200.)), "{drawn:?}");
+    });
+}
+
 #[test]
 fn an_input_method_composes_in_the_message_field_and_enter_meanwhile_is_its_own() {
     windowed(|cx| {

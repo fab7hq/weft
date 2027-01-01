@@ -18,17 +18,39 @@ pub struct Source {
     pub packs: Vec<Pack>,
     pub speech: File,
     pub language: File,
+    /// The pack that comes by itself, once.
+    pub first: Option<&'static str>,
 }
 
 impl Default for Source {
     fn default() -> Self {
-        use weft_core::voice::{FROM, LANGUAGE, PACKS, SPEECH};
-        Source { from: FROM.into(), packs: PACKS.to_vec(), speech: SPEECH, language: LANGUAGE }
+        use weft_core::voice::{FIRST, FROM, LANGUAGE, PACKS, SPEECH};
+        Source {
+            from: FROM.into(),
+            packs: PACKS.to_vec(),
+            speech: SPEECH,
+            language: LANGUAGE,
+            first: Some(FIRST),
+        }
     }
 }
 
 pub fn file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.tzf"))
+}
+
+/// Says that the first pack came or was taken out, so it comes by itself no
+/// more.
+const GIVEN: &str = "given";
+
+pub fn is_given(dir: &Path) -> bool {
+    dir.join(GIVEN).is_file()
+}
+
+pub fn give(dir: &Path) {
+    if let Err(e) = std::fs::write(dir.join(GIVEN), "") {
+        eprintln!("weft: {GIVEN} was not kept in {}: {e}", dir.display());
+    }
 }
 
 /// Download a pack, and what every pack needs. Whether it came: not when

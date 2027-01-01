@@ -258,6 +258,7 @@ impl Session {
 
     /// The answer to opening a project: everything a window draws it from.
     pub(super) fn opened(&mut self, at: usize, raw: bool) -> Answer {
+        self.first_language();
         self.projects[at].ledger.refresh();
         let Out::Units { units, records, work } = self.board_of(at) else { unreachable!() };
         let weaves = self.weave_views(at);

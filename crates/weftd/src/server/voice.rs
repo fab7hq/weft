@@ -1,5 +1,5 @@
-//! Voice: the languages the person added, the service they set, and what
-//! they say, read as they say it and told to the client they speak to alone.
+//! Voice: the languages here, and what the person says, read as they say it
+//! and told to the client they speak to alone.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -8,14 +8,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
-use weft_core::voice::{By, Fault, Heard, LONGEST_SECS, Row, Service as Shown, Set, State, View};
+use weft_core::voice::{Fault, Heard, LONGEST_SECS, Row, State, View};
 use weft_proto::{Line, VoiceAct};
 
 use super::{Answer, Out, Session, Wake};
 use crate::voice::local::Local;
 use crate::voice::packs::{self, Source};
-use crate::voice::service::{self, Service};
-use crate::voice::{RATE, Reads, Sound, samples};
+use crate::voice::{RATE, Sound, Spoken, samples};
 
 /// How many recordings one client may have at once: `weft remote` is one
 /// client for every phone and tab.
@@ -31,8 +30,6 @@ pub(super) struct Voice {
     /// What each pack on its way came to, and what stops it.
     coming: BTreeMap<String, (u64, Arc<AtomicBool>)>,
     failed: BTreeSet<String>,
-    /// What the service's last test came to, with these settings.
-    test: Option<(Set, String)>,
     listening: HashMap<u64, Listening>,
     count: u64,
 }
@@ -44,6 +41,8 @@ struct Listening {
     sound: Option<Sender<Sound>>,
     /// How many samples came.
     long: usize,
+    /// What was read of it so far.
+    heard: Heard,
 }
 
 pub(super) enum Did {
@@ -51,7 +50,8 @@ pub(super) enum Did {
     Got(String, u64),
     /// A pack came, or did not.
     Came(String, Result<(), String>),
-    Tested(Set, Result<(), Fault>),
+    /// Nothing was said for a while: the recording ended by itself.
+    Quiet(u64),
     Heard {
         listening: u64,
         heard: Heard,
@@ -69,7 +69,6 @@ impl Voice {
             source,
             coming: BTreeMap::new(),
             failed: BTreeSet::new(),
-            test: None,
             listening: HashMap::new(),
             count: 0,
         }
@@ -85,7 +84,7 @@ impl Voice {
         self.local.rest();
     }
 
-    fn view(&self, set: &Set) -> View {
+    fn view(&self) -> View {
         let rows = self.source.packs.iter().map(|p| {
             let coming = self.coming.get(p.id);
             let state = match coming {
@@ -98,31 +97,13 @@ impl Voice {
             Row { id: p.id.into(), name: p.name.into(), size: p.size, state, got }
         });
         let packs: Vec<Row> = rows.collect();
-        let key = service::has_key(&self.dir, &set.address);
-        let ready = match set.by {
-            By::Computer => packs.iter().any(|p| p.state == State::Here),
-            // One of the person's own may take no key.
-            By::Service => key || set.address != Set::default().address,
-        };
-        let test = self.test.as_ref().filter(|(of, _)| of == set).map(|(_, said)| said.clone());
-        let service = Shown {
-            address: set.address.clone(),
-            host: weft_core::voice::host(&set.address).into(),
-            model: set.model.clone(),
-            key,
-            test,
-        };
-        View { by: set.by, ready, packs, service }
+        View { ready: packs.iter().any(|p| p.state == State::Here), packs }
     }
 }
 
 impl Session {
-    fn voice_set(&self) -> Set {
-        crate::routing::read_at(&self.config, &Default::default()).voice().clone()
-    }
-
     pub(super) fn voice_view(&self) -> View {
-        self.voice.view(&self.voice_set())
+        self.voice.view()
     }
 
     /// Voice as it stands, to every client.
@@ -141,6 +122,9 @@ impl Session {
             }
             VoiceAct::Remove(id) => {
                 self.voice.failed.remove(&id);
+                if self.voice.source.first == Some(&*id) && private(&self.voice.dir).is_ok() {
+                    packs::give(&self.voice.dir);
+                }
                 if let Some((_, stop)) = self.voice.coming.remove(&id) {
                     stop.store(true, Ordering::Relaxed);
                 }
@@ -148,31 +132,6 @@ impl Session {
                 if self.voice.source.packs.iter().any(|p| p.id == id) {
                     let _ = std::fs::remove_file(packs::file(&self.voice.dir, &id));
                 }
-                self.voice_moved();
-            }
-            VoiceAct::Key(key) => {
-                let set = self.voice_set();
-                let key = match key.as_deref().map(service::key) {
-                    Some(None) => return Answer::No("key", "that is not a key".into()),
-                    Some(key) => key,
-                    None => None,
-                };
-                let kept = private(&self.voice.dir)
-                    .and_then(|()| service::keep_key(&self.voice.dir, &set.address, key));
-                if let Err(e) = kept {
-                    return Answer::No("failed", e.to_string());
-                }
-                self.voice.test = None;
-                self.voice_moved();
-            }
-            VoiceAct::Test => {
-                let set = self.voice_set();
-                self.voice.test = Some((set.clone(), "testing".into()));
-                let (tx, dir) = (self.tx.clone(), self.voice.dir.clone());
-                std::thread::spawn(move || {
-                    let said = Service { dir, set: set.clone() }.test();
-                    let _ = tx.send(Wake::Voice(Did::Tested(set, said)));
-                });
                 self.voice_moved();
             }
             VoiceAct::Listen => return self.hear(client),
@@ -185,7 +144,7 @@ impl Session {
                     let _ = tx.send(Sound::More(more));
                     if l.long > LONGEST_SECS * RATE {
                         let _ = tx.send(Sound::End);
-                        l.sound = None;
+                        self.voice_did(Did::Quiet(listening));
                     }
                 }
                 return Answer::nothing();
@@ -205,6 +164,20 @@ impl Session {
             }
         }
         Answer::Ok(serde_json::to_value(self.voice_view()).unwrap_or_default())
+    }
+
+    /// The first language comes by itself, until it came once or the person
+    /// took it out: asked each time a project is opened, for one that did not
+    /// come.
+    pub(super) fn first_language(&mut self) {
+        let Some(id) = self.voice.source.first.filter(|_| !self.assume_ready) else { return };
+        if packs::is_given(&self.voice.dir) {
+            return;
+        }
+        if packs::file(&self.voice.dir, id).is_file() {
+            return packs::give(&self.voice.dir);
+        }
+        let _ = self.pack_added(id);
     }
 
     fn pack_added(&mut self, id: &str) -> Result<(), Answer> {
@@ -241,9 +214,8 @@ impl Session {
     /// The person speaks to this client. Past the most it may have at once,
     /// its oldest recording is let go of.
     fn hear(&mut self, client: u64) -> Answer {
-        let set = self.voice_set();
-        if !self.voice.view(&set).ready {
-            return Answer::No("not_ready", "no language and no service is set up".into());
+        if !self.voice.view().ready {
+            return Answer::No("not_ready", "no language is here".into());
         }
         let of = self.voice.listening.iter().filter(|(_, l)| l.client == client);
         let of: Vec<u64> = of.map(|(id, _)| *id).collect();
@@ -255,21 +227,20 @@ impl Session {
         self.voice.count += 1;
         let listening = self.voice.count;
         let (sound, heard) = channel();
-        let new = Listening { client, sound: Some(sound), long: 0 };
+        let new = Listening { client, sound: Some(sound), long: 0, heard: Heard::default() };
         self.voice.listening.insert(listening, new);
 
         let mut names = vec!["Weft".to_string(), "RingFrame".to_string()];
         names.extend(self.harness_files().iter().map(|h| h.title.clone()));
-        // The names of the project's files stay on this machine.
-        let root = self.project_of(client).filter(|_| set.by == By::Computer);
-        let root = root.map(|at| self.projects[at].root.clone());
-        let reader: Arc<dyn Reads> = match (self.outside.reads(), set.by) {
-            (Some(reader), _) => reader,
-            (None, By::Computer) => self.voice.local.clone(),
-            (None, By::Service) => Arc::new(Service { dir: self.voice.dir.clone(), set }),
-        };
-        let tx = self.tx.clone();
+        let root = self.project_of(client).map(|at| self.projects[at].root.clone());
+        let reader = self.outside.reads().unwrap_or_else(|| self.voice.local.clone());
+        let (tx, out) = (self.tx.clone(), self.outside.clone());
+        let speech = self.voice.dir.join(self.voice.source.speech.name);
         std::thread::spawn(move || {
+            let stopped = tx.clone();
+            let mut spoken = Spoken::new(heard, out.ear(&speech), move || {
+                let _ = stopped.send(Wake::Voice(Did::Quiet(listening)));
+            });
             names.extend(root.iter().flat_map(|root| files_called(root)));
             let last = RefCell::new(Heard::default());
             let tell = |ended| {
@@ -281,7 +252,7 @@ impl Session {
                 tell(None);
             };
             // A fault in the arithmetic ends this recording, never the daemon.
-            let read = || reader.read(&heard, &names, &told);
+            let read = || reader.read(&mut spoken, &names, &told);
             let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
             tell(Some(ended.unwrap_or(Err(Fault::Failed))));
         });
@@ -300,30 +271,39 @@ impl Session {
                 if let Err(why) = came {
                     eprintln!("weft: the language {id} did not come: {why}");
                     self.voice.failed.insert(id);
+                } else if self.voice.source.first == Some(&*id) {
+                    packs::give(&self.voice.dir);
                 }
                 self.voice_moved();
             }
-            Did::Tested(set, said) => {
-                let said = said.map_or_else(Fault::code, |()| "works");
-                self.voice.test = Some((set, said.into()));
-                self.voice_moved();
+            Did::Quiet(listening) => {
+                let Some(l) = self.voice.listening.get_mut(&listening) else { return };
+                l.sound = None;
+                self.heard_so_far(listening, None);
             }
             Did::Heard { listening, heard, ended } => {
-                let Some(l) = self.voice.listening.get(&listening) else { return };
-                let client = l.client;
+                let Some(l) = self.voice.listening.get_mut(&listening) else { return };
+                l.heard = heard;
+                self.heard_so_far(listening, ended);
                 if ended.is_some() {
                     self.voice.listening.remove(&listening);
                 }
-                let said = Out::Heard {
-                    listening,
-                    text: heard.text,
-                    open: heard.open,
-                    done: ended.is_some(),
-                    fault: ended.and_then(Result::err).map(|f| f.code().into()),
-                };
-                self.clients.send_to(client, &Line::Event(said));
             }
         }
+    }
+
+    /// What was read of a recording, to the client it is of.
+    fn heard_so_far(&mut self, listening: u64, ended: Option<Result<(), Fault>>) {
+        let Some(l) = self.voice.listening.get(&listening) else { return };
+        let said = Out::Heard {
+            listening,
+            text: l.heard.text.clone(),
+            open: l.heard.open.clone(),
+            closed: l.sound.is_none(),
+            done: ended.is_some(),
+            fault: ended.and_then(Result::err).map(|f| f.code().into()),
+        };
+        self.clients.send_to(l.client, &Line::Event(said));
     }
 
     /// A client left: nobody hears what it was told.
@@ -355,16 +335,16 @@ mod tests {
     use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
-    use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
 
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use sha2::{Digest as _, Sha256};
     use weft_core::voice::{File, Pack};
     use weft_proto::{Call, Event, Lines, PROTOCOL};
 
     use super::*;
     use crate::outside::Fixed;
+    use crate::voice::Reads;
 
     /// Tells how much it was given, then the names it was given.
     struct Counts;
@@ -372,7 +352,7 @@ mod tests {
     impl Reads for Counts {
         fn read(
             &self,
-            sound: &Receiver<Sound>,
+            sound: &mut Spoken,
             names: &[String],
             told: &dyn Fn(Heard),
         ) -> Result<(), Fault> {
@@ -414,10 +394,17 @@ mod tests {
         calls: u64,
         view: Option<View>,
         heard: Vec<(String, String, bool, Option<String>)>,
+        /// Whether all was read as it first said that it takes no more sound.
+        closed: Option<bool>,
     }
 
     impl Bench {
         fn new() -> Self {
+            Bench::with(None)
+        }
+
+        /// One whose `first` language comes by itself.
+        fn with(first: Option<&'static str>) -> Self {
             let dir = tempfile::Builder::new().prefix("vo").tempdir_in("/tmp").unwrap();
             let at = |name: &str| dir.path().join(name);
             for made in ["proj", "weft", "from"] {
@@ -439,10 +426,19 @@ mod tests {
                 packs: vec![en, vi],
                 speech: packed(&from, "speech.onnx", "speech"),
                 language: packed(&from, "language.bin", "language"),
+                first,
             };
             let slow = Arc::new(Mutex::new(()));
             let world = Fixed::new().with_voice(source, slow.clone(), Arc::new(Counts)).shared();
-            let (sock, config) = (at("s"), at("weft/config.toml"));
+            Bench::served(dir, slow, world)
+        }
+
+        fn served(
+            dir: tempfile::TempDir,
+            slow: Arc<Mutex<()>>,
+            world: crate::outside::Shared,
+        ) -> Self {
+            let (sock, config) = (dir.path().join("s"), dir.path().join("weft/config.toml"));
             std::thread::spawn(move || {
                 Session::serve_in(&sock, &config, Some(Default::default()), world).unwrap();
             });
@@ -459,7 +455,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             };
             let lines = Lines::new(writer.try_clone().unwrap());
-            let mut c = Client { writer, lines, calls: 0, view: None, heard: vec![] };
+            let mut c = Client { writer, lines, calls: 0, view: None, heard: vec![], closed: None };
             c.call(Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL }).unwrap();
             let path = self.dir.path().join("proj").display().to_string();
             c.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap();
@@ -481,7 +477,10 @@ mod tests {
                     Line::Result { id: of, result } if of == id => return Ok(result),
                     Line::Error { id: of, code, .. } if of == id => return Err(code),
                     Line::Event(Event::Voice { view }) => self.view = Some(view),
-                    Line::Event(Event::Heard { text, open, done, fault, .. }) => {
+                    Line::Event(Event::Heard { text, open, closed, done, fault, .. }) => {
+                        if closed {
+                            self.closed.get_or_insert(done);
+                        }
                         self.heard.push((text, open, done, fault));
                     }
                     _ => {}
@@ -491,11 +490,6 @@ mod tests {
 
         fn voice(&mut self, act: VoiceAct) -> Result<Value, String> {
             self.call(Call::Voice(act))
-        }
-
-        fn set(&mut self, key: &str, value: &str) -> Result<Value, String> {
-            let (scope, key) = ("machine".into(), vec!["voice".into(), key.into()]);
-            self.call(Call::ConfigSet { scope, key, value: Some(json!(value)) })
         }
 
         fn state(&self, id: &str) -> Option<State> {
@@ -556,6 +550,48 @@ mod tests {
     }
 
     #[test]
+    fn the_first_language_comes_by_itself_until_the_person_takes_it_out() {
+        let bench = Bench::with(Some("vi"));
+        let from = bench.dir.path().join("from/vi.tzf.gz");
+        let away = from.with_extension("away");
+        std::fs::rename(&from, &away).unwrap();
+        let mut c = bench.client();
+        c.until("it did not come", |c| c.state("vi") == Some(State::Failed));
+        assert!(c.view.as_ref().unwrap().has_mic() && !c.view.as_ref().unwrap().ready);
+
+        // The next window asks for it again.
+        std::fs::rename(&away, &from).unwrap();
+        let held = bench.slow.lock().unwrap();
+        let mut c = bench.client();
+        c.until("it is on its way", |c| c.view.as_ref().is_some_and(View::waits));
+        drop(held);
+        c.until("it is here", |c| c.state("vi") == Some(State::Here));
+
+        c.voice(VoiceAct::Remove("vi".into())).unwrap();
+        let mut c = bench.client();
+        let look: View = serde_json::from_value(c.voice(VoiceAct::Look).unwrap()).unwrap();
+        assert!(!look.has_mic() && look.added().next().is_none(), "{look:?}");
+    }
+
+    #[test]
+    fn a_recording_ends_by_itself_once_nothing_is_said() {
+        let bench = Bench::new();
+        let mut c = bench.client();
+        c.voice(VoiceAct::Add("vi".into())).unwrap();
+        c.until("it is here", |c| c.state("vi") == Some(State::Here));
+        let listening = c.listen();
+        let speech = [0, 96].repeat(RATE);
+        c.voice(VoiceAct::Sound { listening, sound: speech }).unwrap();
+        c.voice(VoiceAct::Sound { listening, sound: vec![0; 5 * RATE] }).unwrap();
+        c.until("it is heard", |c| c.heard.iter().any(|h| h.1 == "56000"));
+        assert!(c.heard.iter().all(|h| !h.2), "a short pause ends nothing");
+        c.voice(VoiceAct::Sound { listening, sound: vec![0; 2 * RATE] }).unwrap();
+        c.until("all of it is heard", |c| c.heard.iter().any(|h| h.2));
+        assert!(c.heard.last().unwrap().0.starts_with("72000: "), "{:?}", c.heard);
+        assert_eq!(c.closed, Some(false), "it is told that it ended before its last words");
+    }
+
+    #[test]
     fn what_is_said_is_heard_by_the_client_it_is_said_to() {
         let bench = Bench::new();
         let (mut c, mut other) = (bench.client(), bench.client());
@@ -586,36 +622,43 @@ mod tests {
         c.until("it ends", |c| c.heard.iter().any(|h| h.2));
         assert_eq!(c.heard, [(String::new(), String::new(), true, Some("failed".into()))]);
     }
-
+    /// The real thing: a new home, its first language downloaded, and each
+    /// recording in the folder `WEFT_SOUNDS` heard until it ends by itself.
     #[test]
-    fn a_service_is_set_up_and_its_key_is_never_told() {
-        let bench = Bench::new();
+    #[ignore = "downloads a language"]
+    fn a_new_home_hears_real_recordings() {
+        let dir = tempfile::Builder::new().prefix("vo").tempdir_in("/tmp").unwrap();
+        std::fs::create_dir_all(dir.path().join("proj")).unwrap();
+        std::fs::create_dir_all(dir.path().join("weft")).unwrap();
+        let bench = Bench::served(dir, Arc::default(), crate::outside::machine());
         let mut c = bench.client();
-        c.set("by", "service").unwrap();
-        c.until("it is told", |c| c.view.as_ref().is_some_and(|v| v.by == By::Service));
-        assert!(!c.view.as_ref().unwrap().ready, "there is no key yet");
-        assert_eq!(c.set("address", "http://example.com/v1"), Err("config".into()));
-        assert_eq!(c.voice(VoiceAct::Key(Some("two words".into()))), Err("key".into()));
-
-        let said = c.voice(VoiceAct::Key(Some("sk-secret".into()))).unwrap();
-        assert!(said["service"]["key"] == true && said["ready"] == true);
-        assert!(!said.to_string().contains("secret"));
-        assert!(!c.call(Call::ConfigGet).unwrap().to_string().contains("secret"));
-
-        // At another address there is no key; the one of before still is there.
-        c.set("address", "http://127.0.0.1:9/v1").unwrap();
-        c.until("it moved", |c| !c.view.as_ref().unwrap().service.key);
-        c.voice(VoiceAct::Test).unwrap();
-        c.until("it is tested", |c| {
-            c.view.as_ref().unwrap().service.test.as_deref() == Some("not_reached")
-        });
-        c.set("model", "another").unwrap();
-        c.until("that said nothing of this model", |c| {
-            c.view.as_ref().unwrap().service.test.is_none()
-        });
-        c.set("address", "https://api.openai.com/v1").unwrap();
-        c.until("it is back", |c| c.view.as_ref().unwrap().service.key);
-        c.voice(VoiceAct::Key(None)).unwrap();
-        c.until("the key is gone", |c| !c.view.as_ref().unwrap().service.key);
+        let since = Instant::now();
+        while !c.view.as_ref().is_some_and(|v| v.ready) {
+            assert!(since.elapsed() < Duration::from_secs(300), "{:?}", c.view);
+            c.call(Call::Available).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("the language came in {:?}", since.elapsed());
+        let sounds = std::fs::read_dir(std::env::var_os("WEFT_SOUNDS").unwrap()).unwrap();
+        let mut sounds: Vec<_> = sounds.flatten().map(|e| e.path()).collect();
+        sounds.sort();
+        for sound in sounds {
+            let file = std::fs::read(&sound).unwrap();
+            let data = file.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let listening = c.listen();
+            let mut ended = None;
+            for (i, part) in file[data..].chunks(RATE / 5).enumerate() {
+                c.voice(VoiceAct::Sound { listening, sound: part.to_vec() }).unwrap();
+                // Four times as fast as it is said.
+                std::thread::sleep(Duration::from_millis(25));
+                c.call(Call::Available).unwrap();
+                if c.heard.iter().any(|h| h.2) {
+                    ended = Some(i as f32 / 10.0);
+                    break;
+                }
+            }
+            let name = sound.file_name().unwrap().display().to_string();
+            println!("{name}: ended at {ended:?} s: {:?}", c.heard.last());
+        }
     }
 }

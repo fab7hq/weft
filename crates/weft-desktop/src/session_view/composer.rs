@@ -6,7 +6,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speech {
     Ready,
-    /// Another message's last words are still to come.
+    /// Another message's last words are still to come, or the language is.
     Busy,
     Listening,
     /// The person has stopped, and the last words are still to come.

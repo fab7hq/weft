@@ -4,7 +4,7 @@
 //! changes, the recording is read again from its start.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use tinyasr::{Event, Models, Options, Session, Word, lid};
 use weft_core::voice::{Fault, Heard, Pack};
 
 use super::packs::{Source, file};
-use super::{RATE, Reads, Sound};
+use super::{RATE, Reads, Sound, Spoken};
 
 /// How long a pack stays in memory after it was last used.
 const KEPT: Duration = Duration::from_secs(3 * 60);
@@ -167,7 +167,7 @@ impl Words {
 }
 
 /// What came since, all of it; whether it ended; none when it was dropped.
-fn next(sound: &Receiver<Sound>) -> Option<(Vec<f32>, bool)> {
+fn next(sound: &mut Spoken) -> Option<(Vec<f32>, bool)> {
     let mut more = match sound.recv().ok()? {
         Sound::More(more) => more,
         Sound::End => return Some((Vec::new(), true)),
@@ -185,7 +185,7 @@ fn next(sound: &Receiver<Sound>) -> Option<(Vec<f32>, bool)> {
 impl Reads for Local {
     fn read(
         &self,
-        sound: &Receiver<Sound>,
+        sound: &mut Spoken,
         names: &[String],
         told: &dyn Fn(Heard),
     ) -> Result<(), Fault> {

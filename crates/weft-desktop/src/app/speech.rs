@@ -94,19 +94,15 @@ impl WeftDesktopApp {
     }
 
     /// What the message field in front shows of speech; nothing where no
-    /// language and no service is set up.
+    /// language is here or on its way.
     pub(super) fn speech_shown(&self) -> Option<Shown> {
         if let Some(s) = self.speech.now.as_ref().filter(|_| self.speaks_here()) {
             return Some(if s.ending { Shown::Reading } else { Shown::Listening });
         }
         let (project, _) = self.front()?;
-        self.client(&project)?.voice.as_ref().filter(|v| v.ready)?;
-        Some(if self.speech.now.is_some() { Shown::Busy } else { Shown::Ready })
-    }
-
-    /// The setting being typed is a key: it is not shown.
-    pub(crate) fn types_a_key(&self) -> bool {
-        self.settings.editing.as_ref().is_some_and(|k| k[..] == ["voice", "key"])
+        let voice = self.client(&project)?.voice.as_ref().filter(|v| v.has_mic())?;
+        let busy = self.speech.now.is_some() || voice.waits();
+        Some(if busy { Shown::Busy } else { Shown::Ready })
     }
 
     /// Speak the message in front, or stop.
@@ -251,13 +247,16 @@ impl WeftDesktopApp {
         field.set_text(&text);
         field.select(if words.is_empty() { at } else { at.end..at.end });
         if !heard.done {
+            // Nothing was said for a while: it stopped by itself.
+            if heard.closed {
+                s.end();
+            }
             self.speech.now = Some(s);
             return true;
         }
         if let Some(code) = heard.fault {
             self.fail(fault_word(&code));
         }
-        // It stopped by itself, once a recording is as long as they get.
         drop(s);
         self.settle();
         true

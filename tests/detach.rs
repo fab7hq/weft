@@ -626,6 +626,9 @@ fn with_a_release(home: &Path) {
     let config = home.join(".fab7/rf/config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join(".revision"), "local\n").unwrap();
+    // The first language of Voice came before.
+    std::fs::create_dir_all(home.join(".fab7/weft/voice")).unwrap();
+    std::fs::write(home.join(".fab7/weft/voice/given"), "").unwrap();
     // Each of Weft's parts from the same checkout, of the schema it reads.
     for part in weftd::fab7::parts(home) {
         std::fs::create_dir_all(&part.to).unwrap();

@@ -9,7 +9,7 @@ use weft::harness::OnThisMachine as _;
 use weft::readiness;
 
 fn main() {
-    let machine = weft::outside::Machine;
+    let machine = weft::outside::Machine::default();
     let folder = std::env::args()
         .nth(1)
         .map(PathBuf::from)

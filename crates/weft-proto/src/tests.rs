@@ -121,9 +121,6 @@ fn every_call_survives_the_wire() {
         Call::Voice(VoiceAct::Look),
         Call::Voice(VoiceAct::Add("vi".into())),
         Call::Voice(VoiceAct::Remove("vi".into())),
-        Call::Voice(VoiceAct::Key(Some("sk-1".into()))),
-        Call::Voice(VoiceAct::Key(None)),
-        Call::Voice(VoiceAct::Test),
         Call::Voice(VoiceAct::Listen),
         Call::Voice(VoiceAct::Sound { listening: 4, sound: vec![0, 1, 255] }),
         Call::Voice(VoiceAct::Stop { listening: 4 }),
@@ -409,6 +406,7 @@ fn every_event_survives_the_wire() {
             listening: 4,
             text: "Now show it".into(),
             open: "on the".into(),
+            closed: true,
             done: false,
             fault: None,
         },
@@ -519,10 +517,4 @@ fn a_project_opened_without_saying_how_streams_raw_output() {
 fn a_method_this_daemon_does_not_know_is_not_a_guess() {
     assert_eq!(Line::decode(br#"{"id":1,"method":"unit.teleport","params":{}}"#), None);
     assert_eq!(Line::decode(br#"{"method":"nothing.happened","params":{}}"#), None);
-}
-
-#[test]
-fn a_key_is_not_written_where_a_call_is() {
-    let call = Call::Voice(VoiceAct::Key(Some("sk-secret".into())));
-    assert!(!format!("{call:?}").contains("secret"));
 }

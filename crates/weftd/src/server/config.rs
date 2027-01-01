@@ -261,7 +261,6 @@ impl Session {
             }
         }
         self.clients.broadcast_all(&Out::Config { config: self.config_json() });
-        self.voice_moved();
     }
 }
 

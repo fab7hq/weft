@@ -4,7 +4,7 @@
 use std::sync::mpsc::{Sender, channel};
 
 use serde_json::json;
-use weft_core::voice::{By, Row, Service, State, View};
+use weft_core::voice::{Row, State, View};
 use weft_proto::{Call, Event, VoiceAct};
 
 use super::session_tests::{act, does, talking, text, told, with};
@@ -26,13 +26,7 @@ fn view(state: State) -> View {
         row("lt-lv", "Lithuanian, Latvian", State::None),
         row("vi", "Vietnamese", State::None),
     ];
-    let service = Service {
-        address: "https://api.openai.com/v1".into(),
-        host: "api.openai.com".into(),
-        model: "gpt-transcribe".into(),
-        ..Default::default()
-    };
-    View { by: By::Computer, ready: state == State::Here, packs, service }
+    View { ready: state == State::Here, packs }
 }
 
 /// The agent in front, a language added, and what its microphone hears.
@@ -62,19 +56,50 @@ fn speaks(app: &mut WeftDesktopApp, wire: &mut Wire) {
 
 fn hears(wire: &mut Wire, text: &str, open: &str, done: bool, fault: Option<&str>) {
     let (text, open, fault) = (text.into(), open.into(), fault.map(str::to_string));
-    wire.event(Event::Heard { listening: 4, text, open, done, fault });
+    wire.event(Event::Heard { listening: 4, text, open, closed: done, done, fault });
 }
 
 #[test]
-fn a_message_has_a_microphone_once_a_language_is_added() {
+fn a_message_has_a_microphone_from_when_a_language_is_on_its_way() {
     let (_tmp, mut app, mut wire) = talking(with(json!({})));
     assert!(app.render().find_layer("speak").is_none(), "a daemon that says nothing of it");
-    for (state, there) in [(State::Coming, false), (State::Here, true)] {
+    // Whether it is there, and whether it takes a press.
+    for (state, there) in [
+        (State::Coming, Some(false)),
+        (State::Failed, Some(true)),
+        (State::Here, Some(true)),
+        (State::None, None),
+    ] {
         wire.event(Event::Voice { view: view(state) });
         let now = view(state);
         pumped(&mut app, |a| a.store.clients[0].voice.as_ref() == Some(&now));
-        assert_eq!(app.render().find_layer("speak").is_some(), there, "{state:?}");
+        let page = app.render();
+        assert_eq!(page.find_layer("speak").map(|el| el.action.is_some()), there, "{state:?}");
     }
+}
+
+#[test]
+fn a_message_that_ended_by_itself_is_gone_on_with_by_another_press() {
+    let (_tmp, mut app, mut wire, says) = heard_by("");
+    speaks(&mut app, &mut wire);
+    pumped(&mut app, |a| a.speaks_here());
+    let (text, open) = ("Show it".into(), String::new());
+    let closed = Event::Heard { listening: 4, text, open, closed: true, done: false, fault: None };
+    wire.event(closed);
+    pumped(&mut app, |a| a.speech_shown() == Some(crate::session_view::Speech::Reading));
+    assert!(says.send(Got::Sound(vec![1, 2])).is_ok(), "what it heard last still comes");
+    drop(says);
+    hears(&mut wire, "Show it", "", true, None);
+    pumped(&mut app, |a| a.speech.now.is_none());
+
+    let (_tx, got) = channel();
+    let mut mic = Some(Mic::of(got, channel().0));
+    app.speech.open = Box::new(move || mic.take().expect("it opens once"));
+    asked(&mut wire);
+    speaks(&mut app, &mut wire);
+    hears(&mut wire, "on the page", "", true, None);
+    pumped(&mut app, |a| a.speech.now.is_none());
+    assert_eq!(app.message_field().text(), "Show it on the page");
 }
 
 #[test]
@@ -182,10 +207,10 @@ fn a_microphone_that_is_not_allowed_says_so_and_where_to_allow_it() {
 fn what_was_not_read_is_said_by_its_code_and_what_was_stays() {
     let (_tmp, mut app, mut wire, _says) = heard_by("");
     speaks(&mut app, &mut wire);
-    hears(&mut wire, "Show it", "", true, Some("limit"));
+    hears(&mut wire, "Show it", "", true, Some("failed"));
     pumped(&mut app, |a| a.speech.now.is_none());
     assert_eq!(app.message_field().text(), "Show it");
-    assert_eq!(app.acts.failed.as_deref(), Some("The service’s limit is reached"));
+    assert_eq!(app.acts.failed.as_deref(), Some("Your speech was not read"));
 
     let (_tmp, mut app, mut wire, _says) = heard_by("Now");
     app.dispatch(act(&app.render(), "speak"));
@@ -212,7 +237,6 @@ fn a_language_is_found_added_and_removed_in_settings() {
     app.store.clients[0].voice = Some(view(State::Here));
     app.places.open(ActiveSheet::Settings { tab: SettingsTab::Voice });
     let page = app.render();
-    assert_eq!(text(&page, "where voice goes"), "Your voice stays on your devices.");
     assert_eq!(text(&page, "language en"), "English 32 MB");
     assert!(page.find_layer("language vi").is_none(), "only what was added");
 
@@ -235,49 +259,4 @@ fn a_language_is_found_added_and_removed_in_settings() {
         app.store.clients[0].voice = Some(view(state));
         assert_eq!(text(&app.render(), "language en"), said);
     }
-}
-
-#[test]
-fn a_service_is_set_up_in_settings_and_its_key_is_never_a_setting() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.store.clients[0].voice = Some(View { by: By::Service, ..view(State::None) });
-    app.places.open(ActiveSheet::Settings { tab: SettingsTab::Voice });
-    assert_eq!(text(&app.render(), "where voice goes"), "Your voice is sent to api.openai.com.");
-    let set = |wire: &mut Wire| {
-        let calls = wire.calls().into_iter().map(|(_, c)| c);
-        calls.filter(|c| matches!(c, Call::ConfigSet { .. } | Call::Voice(_))).collect::<Vec<_>>()
-    };
-    let to = |key: &str, value: &str| Call::ConfigSet {
-        scope: "machine".into(),
-        key: vec!["voice".into(), key.into()],
-        value: Some(json!(value)),
-    };
-
-    app.dispatch(act(&app.render(), "voice address field"));
-    assert_eq!(app.settings.field.text(), "https://api.openai.com/v1");
-    app.settings.field.set_text("http://example.com/v1");
-    app.dispatch(SheetAct::CommitSetting);
-    assert_eq!(set(&mut wire), [], "a voice does not go there unprotected");
-    assert_eq!(app.acts.failed.as_deref(), Some("No such address or model"));
-    app.dispatch(act(&app.render(), "voice address field"));
-    app.settings.field.set_text("http://localhost:8000/v1/");
-    app.dispatch(SheetAct::CommitSetting);
-    assert_eq!(set(&mut wire), [to("address", "http://localhost:8000/v1")]);
-
-    app.dispatch(act(&app.render(), "type key"));
-    assert!(app.types_a_key());
-    app.settings.field.set_text("sk-1");
-    // A test keeps what is being typed first.
-    app.dispatch(act(&app.render(), "btn Test"));
-    let calls = [Call::Voice(VoiceAct::Key(Some("sk-1".into()))), Call::Voice(VoiceAct::Test)];
-    assert_eq!(set(&mut wire), calls);
-    assert_eq!(app.settings.field.text(), "");
-
-    let v = app.store.clients[0].voice.as_mut().unwrap();
-    (v.service.key, v.service.test) = (true, Some("key".into()));
-    let page = app.render();
-    assert_eq!(text(&page, "voice key"), "Key Saved on this computer Replace");
-    assert_eq!(text(&page, "voice tested"), "The service did not accept the key");
-    app.dispatch(act(&page, "remove key"));
-    assert_eq!(set(&mut wire), [Call::Voice(VoiceAct::Key(None))]);
 }

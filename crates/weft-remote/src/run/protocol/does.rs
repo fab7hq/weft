@@ -34,9 +34,8 @@ impl Remote {
     pub(in crate::run) fn heard(
         &mut self,
         listening: u64,
-        text: String,
-        open: String,
-        done: bool,
+        (text, open): (String, String),
+        (closed, done): (bool, bool),
         fault: Option<String>,
     ) {
         let Some((conn, _)) = self.listening.get(&listening).copied() else { return };
@@ -46,7 +45,7 @@ impl Remote {
         self.send(
             conn,
             json!({"type": "heard", "listening": listening, "text": text, "open": open,
-                   "done": done, "fault": fault}),
+                   "closed": closed, "done": done, "fault": fault}),
         );
     }
 

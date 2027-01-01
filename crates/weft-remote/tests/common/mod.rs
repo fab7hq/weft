@@ -364,7 +364,18 @@ impl Harness {
         service: &str,
         login: &str,
     ) -> Self {
-        Self::build(name, prepare, state, (service, login), false)
+        Self::build(name, prepare, state, (service, login), (false, weftd::outside::machine()))
+    }
+
+    /// The same as [`Harness::with`], where speech is read by `reads`.
+    pub(crate) fn that_reads(name: &str, reads: Arc<dyn weftd::voice::Reads>) -> Self {
+        let here = |dir: &Path| {
+            with_agent(dir);
+            std::fs::write(dir.join("voice/vi.tzf"), "").unwrap();
+        };
+        let none = "http://127.0.0.1:9";
+        let world = weftd::outside::machine_that_reads(reads);
+        Self::build(name, here, "on", (none, none), (false, world))
     }
 
     /// A daemon and weft remote, as [`Harness::start`], with weft remote
@@ -372,7 +383,7 @@ impl Harness {
     /// The agent of [`Harness::session`] is set up in it.
     pub(crate) fn proxied(name: &str) -> Self {
         let none = "http://127.0.0.1:9";
-        Self::build(name, with_agent, "on", (none, none), true)
+        Self::build(name, with_agent, "on", (none, none), (true, weftd::outside::machine()))
     }
 
     fn build(
@@ -380,7 +391,7 @@ impl Harness {
         prepare: impl FnOnce(&Path),
         state: &str,
         (service, login): (&str, &str),
-        proxied: bool,
+        (proxied, world): (bool, weftd::outside::Shared),
     ) -> Self {
         let dir = std::env::temp_dir().join(format!("wr-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -407,12 +418,15 @@ impl Harness {
         }
         .save(&dir.join("remote"))
         .unwrap();
+        // The first language of Voice came before.
+        std::fs::create_dir_all(dir.join("voice")).unwrap();
+        std::fs::write(dir.join("voice/given"), "").unwrap();
         prepare(&dir);
 
         let socket = weft_proto::private_socket("wr");
         let (listening, config) = (socket.clone(), dir.join("config.toml"));
         std::thread::spawn(move || {
-            let _ = weftd::server::Session::serve(&listening, &config);
+            let _ = weftd::server::Session::serve_in(&listening, &config, None, world);
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         while !weft_proto::is_live(&socket) {

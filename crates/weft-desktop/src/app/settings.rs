@@ -100,16 +100,8 @@ impl WeftDesktopApp {
         let v = match k[..] {
             // The name starts as what the machine is called now.
             ["name"] => serde_json::json!(self.machine_name()),
-            // What it looks for starts empty; a key is never shown.
-            ["voice", "find" | "key"] => serde_json::Value::Null,
-            ["voice", of] => {
-                let service = self.links().find_map(|c| Some(&c.voice.as_ref()?.service));
-                serde_json::json!(service.map(|s| if of == "address" {
-                    &s.address
-                } else {
-                    &s.model
-                }))
-            }
+            // What it looks for starts empty.
+            ["voice", "find"] => serde_json::Value::Null,
             ["accounts", app, id] => {
                 let row = self.setup_view().and_then(|v| v.row(app)?.account(id));
                 serde_json::json!(row.map(|a| &a.name))

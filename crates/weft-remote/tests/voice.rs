@@ -4,16 +4,28 @@
 mod common;
 
 use base64ct::{Base64, Encoding};
-use common::{Device, Fake, Harness, with_agent};
+use common::{Device, Harness};
 use serde_json::{Value, json};
+use weft_core::voice::{Fault, Heard};
+use weftd::voice::{Reads, Sound, Spoken};
 
-/// Voice read by a service of the person's own, at this address.
-fn read_by(dir: &std::path::Path, service: &str) {
-    with_agent(dir);
-    let file = dir.join("config.toml");
-    let config = std::fs::read_to_string(&file).unwrap();
-    let voice = format!("\n[voice]\nby = \"service\"\naddress = \"{service}/v1\"\n");
-    std::fs::write(file, config + &voice).unwrap();
+/// Tells what it was given: each part as its first sample.
+struct Tells;
+
+impl Reads for Tells {
+    fn read(
+        &self,
+        sound: &mut Spoken,
+        _names: &[String],
+        told: &dyn Fn(Heard),
+    ) -> Result<(), Fault> {
+        let mut parts = Vec::new();
+        while let Ok(Sound::More(more)) = sound.recv() {
+            parts.push(((more[0] * 32_768.0) as i16 & 0xff).to_string());
+        }
+        told(Heard { text: parts.join(" "), open: String::new() });
+        Ok(())
+    }
 }
 
 /// A device begins to speak: the number of its recording.
@@ -30,16 +42,10 @@ fn sound(d: &mut Device, listening: u64, bytes: &[u8]) {
 
 #[test]
 fn each_device_hears_only_what_was_said_to_it() {
-    let service = Fake::start();
-    service.route("POST", "/v1/audio/transcriptions", &[(200, r#"{"text": "Show it"}"#)]);
-    let url = service.url.clone();
-    let mut h = Harness::with("voice", |dir| read_by(dir, &url));
+    let mut h = Harness::that_reads("voice", std::sync::Arc::new(Tells));
     let _app = h.session("work");
     let (mut one, welcome) = h.allowed("d_1");
-    assert_eq!(
-        (&welcome["voice"]["ready"], &welcome["voice"]["by"]),
-        (&json!(true), &json!("service"))
-    );
+    assert_eq!(welcome["voice"]["ready"], true);
     let agent = one.agents(1)[0]["agent"].clone();
     let (mut two, _) = h.allowed("d_2");
 
@@ -58,41 +64,32 @@ fn each_device_hears_only_what_was_said_to_it() {
             break m;
         }
     };
-    assert_eq!((&heard["text"], &heard["fault"]), (&json!("Show it"), &Value::Null));
-    assert_eq!(service.requests("POST", "/v1/audio/transcriptions").len(), 1, "only its own");
+    assert_eq!((&heard["text"], &heard["fault"]), (&json!("2"), &Value::Null), "only its own");
 
     sound(&mut one, first, &[1; 640]);
     one.send(json!({"type": "voice", "act": "stop", "listening": first}));
-    while one.next_of("heard")["done"] != true {}
-    let sent = &service.requests("POST", "/v1/audio/transcriptions")[1].body;
-    let ones = sent.windows(1280).any(|w| w.iter().all(|b| *b == 1));
-    assert!(ones, "all that was said to it before the other's stop, and after");
-}
-
-#[test]
-fn what_reads_speech_is_set_from_a_device_and_told_to_every_one() {
-    let mut h = Harness::with("voice-set", with_agent);
-    let _app = h.session("work");
-    let (mut one, welcome) = h.allowed("d_1");
-    assert_eq!(welcome["voice"]["ready"], false);
-    let agent = one.agents(1)[0]["agent"].clone();
-    let (mut two, _) = h.allowed("d_2");
-    one.send(json!({"type": "voice", "act": "listen", "agent": agent, "req": 1}));
-    assert_eq!(one.answer(1)["code"], "not_ready");
-    one.send(json!({"type": "voice", "act": "sing", "req": 2}));
-    assert_eq!(one.answer(2)["code"], "bad_request");
-
-    one.send(json!({"type": "set", "scope": "machine", "key": ["voice", "by"],
-                    "value": "service", "req": 3}));
-    assert_eq!(one.answer(3)["type"], "ok");
-    one.send(json!({"type": "voice", "act": "key", "key": "sk-secret", "req": 4}));
-    let answer = one.answer(4);
-    assert_eq!(answer["answer"]["service"]["key"], true, "{answer}");
-    let told = loop {
-        let m = two.next_of("voice");
-        if m["voice"]["ready"] == true {
+    let all = loop {
+        let m = one.next_of("heard");
+        if m["done"] == true {
             break m;
         }
     };
-    assert!(!told.to_string().contains("sk-secret") && !answer.to_string().contains("sk-secret"));
+    assert_eq!(all["text"], "1 1", "what was said before the other's stop, and after");
+}
+
+#[test]
+fn a_language_taken_out_on_a_device_is_told_to_every_one() {
+    let mut h = Harness::that_reads("voice-set", std::sync::Arc::new(Tells));
+    let _app = h.session("work");
+    let (mut one, _) = h.allowed("d_1");
+    let (mut two, welcome) = h.allowed("d_2");
+    assert_eq!(welcome["voice"]["ready"], true);
+    let agent = one.agents(1)[0]["agent"].clone();
+    one.send(json!({"type": "voice", "act": "remove", "pack": "vi", "req": 1}));
+    assert_eq!(one.answer(1)["answer"]["ready"], false);
+    assert_eq!(two.next_of("voice")["voice"]["ready"], false);
+    one.send(json!({"type": "voice", "act": "listen", "agent": agent, "req": 2}));
+    assert_eq!(one.answer(2)["code"], "not_ready");
+    one.send(json!({"type": "voice", "act": "sing", "req": 3}));
+    assert_eq!(one.answer(3)["code"], "bad_request");
 }

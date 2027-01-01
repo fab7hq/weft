@@ -157,33 +157,6 @@ impl WeftDesktopApp {
         }
     }
 
-    /// What was typed in Settings › Voice. An address that speech may not be
-    /// sent to is not kept.
-    pub(super) fn voice_typed(&mut self, key: Vec<String>, text: String) {
-        if key[1] == "find" {
-            // A language is added by its row, not by Enter.
-            self.settings.editing = Some(key);
-            return;
-        }
-        self.typing.focus = self.rest();
-        if key[1] == "key" {
-            self.settings.field.set_text("");
-            if !text.is_empty() {
-                self.voice_act(VoiceAct::Key(Some(text)));
-            }
-            return;
-        }
-        let value = match key[1].as_str() {
-            _ if text.is_empty() => None,
-            "address" => match weft_core::voice::address(&text) {
-                Some(address) => Some(address),
-                None => return self.fail(words::word("voice.fault.not_found")),
-            },
-            _ => Some(text),
-        };
-        self.set_setting(&key, value.map(|v| serde_json::json!(v)));
-    }
-
     pub(super) fn close_tab(&mut self, group: usize, tab: usize) {
         let panes = &mut self.state.panes;
         let closed = panes.groups.get(group).and_then(|g| g.tabs.get(tab)).cloned();

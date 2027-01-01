@@ -323,7 +323,7 @@ done
             cwd: Option<&Path>,
             within: Duration,
         ) -> std::io::Result<std::process::Output> {
-            Machine.run_as(account, program, args, cwd, within)
+            Machine::default().run_as(account, program, args, cwd, within)
         }
         fn run_input(
             &self,
@@ -334,16 +334,16 @@ done
             Err(std::io::ErrorKind::NotFound.into())
         }
         fn signed_in(&self, h: &Harness) -> (Option<bool>, Option<Who>) {
-            Machine.signed_in(h)
+            Machine::default().signed_in(h)
         }
         fn sign_out(&self, h: &Harness) -> bool {
-            Machine.sign_out(h)
+            Machine::default().sign_out(h)
         }
         fn offers(&self, _: &Harness, _: &Path, _: &Path) -> Option<weft_core::models::Offers> {
             None
         }
         fn on_path(&self, program: &str) -> bool {
-            Machine.on_path(program)
+            Machine::default().on_path(program)
         }
         fn release(&self, _: bool) -> Result<Value, String> {
             Err("offline".into())

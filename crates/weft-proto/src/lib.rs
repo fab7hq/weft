@@ -256,9 +256,7 @@ pub enum Call {
         pane: u32,
         verb: SessionVerb,
     },
-    /// Voice: its languages, its service's key, and what the person says.
-    /// Which of them reads it is a setting (`Call::ConfigSet`, `voice`).
-    /// Answers with the view ([`weft_core::voice::View`]), and `listen` with
+    /// Voice: its languages, and what the person says. Answers with the view ([`weft_core::voice::View`]), and `listen` with
     /// `{"listening": id}`.
     Voice(VoiceAct),
     /// Leave, without stopping anything.
@@ -467,12 +465,14 @@ pub enum Event {
         view: weft_core::voice::View,
     },
     /// What was heard so far of what the person says, to the client they speak
-    /// to: the words that stay, and those that may change. `done` is the last
+    /// to: the words that stay, and those that may change. `closed`: it takes
+    /// no more sound, and the last words are still to come. `done` is the last
     /// of it, with a `fault`'s code when it could not be read.
     Heard {
         listening: u64,
         text: String,
         open: String,
+        closed: bool,
         done: bool,
         fault: Option<String>,
     },

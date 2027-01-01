@@ -1,12 +1,11 @@
-//! Reading what the person says. Each way is an adapter behind [`Reads`]:
-//! sound and names in, words out, partial then whole. Nothing above knows
-//! which one reads.
+//! Reading what the person says, on this machine. What reads is an adapter
+//! behind [`Reads`]: sound and names in, words out, partial then whole.
 
 pub mod local;
 pub mod packs;
-pub mod service;
+pub mod quiet;
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvError, TryRecvError};
 
 use weft_core::voice::{Fault, Heard};
 
@@ -20,46 +19,58 @@ pub enum Sound {
     End,
 }
 
+/// One recording as it comes to what reads it. It ends when the client says
+/// so, or by itself once the person has stopped.
+pub struct Spoken {
+    sound: Receiver<Sound>,
+    quiet: Option<quiet::Quiet>,
+    stopped: Box<dyn Fn()>,
+    over: bool,
+}
+
+impl Spoken {
+    /// `stopped` hears that it ended by itself; with nothing to tell speech
+    /// from silence it never does.
+    pub fn new(
+        sound: Receiver<Sound>,
+        ear: Option<quiet::Ear>,
+        stopped: impl Fn() + 'static,
+    ) -> Self {
+        let quiet = ear.map(quiet::Quiet::new);
+        Spoken { sound, quiet, stopped: Box::new(stopped), over: false }
+    }
+
+    pub fn recv(&mut self) -> Result<Sound, RecvError> {
+        if self.over { Ok(Sound::End) } else { self.sound.recv().map(|s| self.takes(s)) }
+    }
+
+    pub fn try_recv(&mut self) -> Result<Sound, TryRecvError> {
+        if self.over { Ok(Sound::End) } else { self.sound.try_recv().map(|s| self.takes(s)) }
+    }
+
+    fn takes(&mut self, sound: Sound) -> Sound {
+        if let (Sound::More(more), Some(quiet)) = (&sound, &mut self.quiet)
+            && quiet.is_over(more)
+        {
+            self.over = true;
+            (self.stopped)();
+        }
+        sound
+    }
+}
+
 pub trait Reads: Send + Sync {
     /// Read one recording in one language until it ends, telling what was
     /// heard so far each time that changes, and all of it last. `names` are
     /// spelled as they are where they are heard.
-    fn read(
-        &self,
-        sound: &Receiver<Sound>,
-        names: &[String],
-        told: &dyn Fn(Heard),
-    ) -> Result<(), Fault>;
+    fn read(&self, sound: &mut Spoken, names: &[String], told: &dyn Fn(Heard))
+    -> Result<(), Fault>;
 }
 
 /// 16-bit samples as the adapters take them. An odd byte at the end is none.
 pub fn samples(bytes: &[u8]) -> Vec<f32> {
     let of = |c: &[u8; 2]| f32::from(i16::from_le_bytes(*c)) / 32_768.0;
     bytes.as_chunks().0.iter().map(of).collect()
-}
-
-/// The same back, as a WAV file.
-pub fn wav(sound: &[f32]) -> Vec<u8> {
-    let bytes = (sound.len() * 2) as u32;
-    let rate = RATE as u32;
-    let mut out = Vec::with_capacity(44 + sound.len() * 2);
-    out.extend(b"RIFF");
-    out.extend((36 + bytes).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    out.extend(1u16.to_le_bytes()); // PCM
-    out.extend(1u16.to_le_bytes()); // mono
-    out.extend(rate.to_le_bytes());
-    out.extend((rate * 2).to_le_bytes());
-    out.extend(2u16.to_le_bytes());
-    out.extend(16u16.to_le_bytes());
-    out.extend(b"data");
-    out.extend(bytes.to_le_bytes());
-    for s in sound {
-        let s = (s * 32_768.0).round().clamp(-32_768.0, 32_767.0);
-        out.extend((s as i16).to_le_bytes());
-    }
-    out
 }
 
 #[cfg(test)]
@@ -85,7 +96,8 @@ pub(crate) mod tests {
         }
         drop(tx);
         let told = Mutex::new(Vec::new());
-        let ended = reader.read(&rx, names, &|h| told.lock().unwrap().push(h));
+        let mut spoken = Spoken::new(rx, None, || {});
+        let ended = reader.read(&mut spoken, names, &|h| told.lock().unwrap().push(h));
         (told.into_inner().unwrap(), ended)
     }
 
@@ -105,12 +117,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sound_is_the_same_after_a_file_of_it() {
+    fn an_odd_byte_at_the_end_is_no_sample() {
         let sound = samples(&[0, 0, 0, 64, 0, 192, 9]);
         assert_eq!(sound, [0.0, 0.5, -0.5]);
-        let file = wav(&sound);
-        assert_eq!(file.len(), 44 + 6);
-        let back = samples(&file[44..]);
-        assert!(back.iter().zip(&sound).all(|(a, b)| (a - b).abs() < 0.001), "{back:?}");
     }
 }

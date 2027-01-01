@@ -1,19 +1,15 @@
-//! What is asked of a session, a team or the voice service.
+//! What is asked of a session, a team or Voice.
 
 use super::*;
 
 /// What a client asks of Voice.
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum VoiceAct {
     Look,
     /// Download this pack, by its id.
     Add(String),
     /// Take it off, or stop its download.
     Remove(String),
-    /// Keep this key for the service, or none.
-    Key(Option<String>),
-    /// Send the service a second of quiet.
-    Test,
     /// The person speaks: what is heard comes as [`Event::Heard`], to this
     /// client alone.
     Listen,
@@ -32,25 +28,12 @@ pub enum VoiceAct {
     },
 }
 
-/// A key is never written where a call is.
-impl std::fmt::Debug for VoiceAct {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut shown = self.json();
-        if let Some(key) = shown.get_mut("key").filter(|k| !k.is_null()) {
-            *key = json!("…");
-        }
-        write!(f, "VoiceAct{shown}")
-    }
-}
-
 impl VoiceAct {
     pub(super) fn json(&self) -> Value {
         match self {
             VoiceAct::Look => json!({"act": "look"}),
             VoiceAct::Add(pack) => json!({"act": "add", "pack": pack}),
             VoiceAct::Remove(pack) => json!({"act": "remove", "pack": pack}),
-            VoiceAct::Key(key) => json!({"act": "key", "key": key}),
-            VoiceAct::Test => json!({"act": "test"}),
             VoiceAct::Listen => json!({"act": "listen"}),
             VoiceAct::Sound { listening, sound } => {
                 json!({"act": "sound", "listening": listening, "sound": b64(sound)})
@@ -68,8 +51,6 @@ impl VoiceAct {
             "look" => VoiceAct::Look,
             "add" => VoiceAct::Add(s("pack")?),
             "remove" => VoiceAct::Remove(s("pack")?),
-            "key" => VoiceAct::Key(s("key")),
-            "test" => VoiceAct::Test,
             "listen" => VoiceAct::Listen,
             "sound" => VoiceAct::Sound { listening: listening()?, sound: un_b64(&s("sound")?)? },
             "stop" => VoiceAct::Stop { listening: listening()? },

@@ -1,73 +1,8 @@
-//! Voice: what reads the person's speech, and the languages it knows. The
+//! Voice: the languages the computer that runs Weft reads speech in. The
 //! packs are TinyASR's, each for one language or a few related ones, at one
 //! fixed version. What a client shows of all this is the [`View`].
 
 use serde::{Deserialize, Serialize};
-
-/// What reads speech.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum By {
-    /// The computer that runs Weft, with the packs added there.
-    #[default]
-    Computer,
-    /// The service at the address the person set.
-    Service,
-}
-
-/// The service's settings: `[voice]` in `config.toml`. Its key is never here.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Set {
-    pub by: By,
-    pub address: String,
-    pub model: String,
-}
-
-pub const ADDRESS: &str = "https://api.openai.com/v1";
-pub const MODEL: &str = "gpt-transcribe";
-
-impl Default for Set {
-    fn default() -> Self {
-        Set { by: By::Computer, address: ADDRESS.into(), model: MODEL.into() }
-    }
-}
-
-/// An address speech may be sent to, with no `/` after it. Over plain HTTP
-/// only on the person's own network: the voice and the key go with it.
-pub fn address(typed: &str) -> Option<String> {
-    let typed = typed.trim().trim_end_matches('/');
-    let rest = match typed.split_once("://")? {
-        ("https", rest) => rest,
-        ("http", rest) if own_network(host_of(rest)) => rest,
-        _ => return None,
-    };
-    let clean = !typed.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"');
-    (clean && !host_of(rest).is_empty() && !rest.contains('@')).then(|| typed.to_string())
-}
-
-/// This computer, or one of a private network's addresses.
-fn own_network(host: &str) -> bool {
-    let parts: Vec<Option<u8>> = host.split('.').map(|p| p.parse().ok()).collect();
-    match parts[..] {
-        [Some(127 | 10), Some(_), Some(_), Some(_)] => true,
-        [Some(192), Some(168), Some(_), Some(_)] => true,
-        [Some(172), Some(16..=31), Some(_), Some(_)] => true,
-        _ => matches!(host, "localhost" | "[::1]") || host.ends_with(".local"),
-    }
-}
-
-fn host_of(rest: &str) -> &str {
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    match host.rsplit_once(':') {
-        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
-        _ => host,
-    }
-}
-
-/// The computer an address names, as the page says where the voice goes.
-pub fn host(address: &str) -> &str {
-    host_of(address.split_once("://").map_or(address, |(_, rest)| rest))
-}
 
 /// A file of TinyASR's: gzipped, with its size and SHA-256 as it comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +93,9 @@ pub const PACKS: &[Pack] = &[
     pack("vi", "Vietnamese", 36_794_068, "57435cb0ccc03aabd571b15fe550dcb5474f7abc75d4e7f541aaa7d5cf6d25fe"),
 ];
 
+/// The pack every computer starts with.
+pub const FIRST: &str = "en-es-it-pt";
+
 /// How one pack stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -184,29 +122,25 @@ pub struct Row {
     pub got: u64,
 }
 
-/// The service as a client sees it: never its key, only whether there is one.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Service {
-    pub address: String,
-    pub host: String,
-    pub model: String,
-    pub key: bool,
-    /// The last test: `testing`, `works`, or a [`Fault`]'s code.
-    #[serde(default)]
-    pub test: Option<String>,
-}
-
 /// Settings › Voice, and whether the message field has a microphone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct View {
-    pub by: By,
-    /// The person can speak: a language or a service is set up.
+    /// The person can speak: a language is here.
     pub ready: bool,
     pub packs: Vec<Row>,
-    pub service: Service,
 }
 
 impl View {
+    /// Whether a message has a microphone: also before its language is here.
+    pub fn has_mic(&self) -> bool {
+        self.added().next().is_some()
+    }
+
+    /// The person can speak once what is on its way is here.
+    pub fn waits(&self) -> bool {
+        !self.ready && self.packs.iter().any(|p| p.state == State::Coming)
+    }
+
     /// The packs the person added, those on their way with them.
     pub fn added(&self) -> impl Iterator<Item = &Row> {
         self.packs.iter().filter(|p| p.state != State::None)
@@ -267,18 +201,11 @@ pub fn placed(before: &str, words: &str, after: &str) -> (String, std::ops::Rang
     (format!("{before}{ahead}{words}{behind}{after}"), at..at + words.len())
 }
 
-/// Why speech was not read, or a service's test did not pass.
+/// Why speech was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// Nothing is set up to read it.
+    /// No language is here.
     NotReady,
-    /// The service does not take the key.
-    Key,
-    /// There is no such address, or no such model at it.
-    NotFound,
-    /// The account's limit, or its credit.
-    Limit,
-    NotReached,
     Failed,
 }
 
@@ -286,22 +213,7 @@ impl Fault {
     pub fn code(self) -> &'static str {
         match self {
             Fault::NotReady => "not_ready",
-            Fault::Key => "key",
-            Fault::NotFound => "not_found",
-            Fault::Limit => "limit",
-            Fault::NotReached => "not_reached",
             Fault::Failed => "failed",
-        }
-    }
-
-    /// What an HTTP answer other than a success comes to.
-    pub fn of_status(status: u16) -> Self {
-        match status {
-            0 => Fault::NotReached,
-            401 | 403 => Fault::Key,
-            404 => Fault::NotFound,
-            402 | 429 => Fault::Limit,
-            _ => Fault::Failed,
         }
     }
 }
@@ -311,10 +223,6 @@ pub fn fault_word(code: &str) -> &'static str {
     use crate::words::word;
     match code {
         "not_ready" => word("voice.fault.not_ready"),
-        "key" => word("voice.fault.key"),
-        "not_found" => word("voice.fault.not_found"),
-        "limit" => word("voice.fault.limit"),
-        "not_reached" => word("voice.fault.not_reached"),
         _ => word("voice.fault.failed"),
     }
 }
@@ -371,27 +279,6 @@ mod tests {
         assert_eq!(names(&v, "").len(), PACKS.len() - 1);
         assert_eq!(v.added().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["en-ru-uk"]);
         assert_eq!(megabytes(33_400_935), 32);
-    }
-
-    #[test]
-    fn speech_goes_over_plain_http_on_the_persons_own_network_alone() {
-        assert_eq!(address(" https://api.openai.com/v1/ ").unwrap(), ADDRESS);
-        assert_eq!(address("http://localhost:8000/v1").unwrap(), "http://localhost:8000/v1");
-        assert!(address("http://192.168.1.20:8000/v1").is_some());
-        for no in [
-            "http://example.com/v1",
-            "api.openai.com",
-            "https://",
-            "https://me:pw@a.b/v1",
-            "file:///etc/passwd",
-            "https://a.b/v1 -o x",
-            "http://localhost.evil.com/v1",
-            "http://10.evil.com/v1",
-        ] {
-            assert_eq!(address(no), None, "{no}");
-        }
-        assert_eq!(host("https://api.openai.com/v1"), "api.openai.com");
-        assert_eq!(host("http://localhost:8000/v1"), "localhost");
     }
 
     #[test]

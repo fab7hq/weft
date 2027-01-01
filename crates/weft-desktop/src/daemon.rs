@@ -268,6 +268,8 @@ fn voice_of(said: &Value) -> Option<weft_core::voice::View> {
 pub struct Heard {
     pub listening: u64,
     pub words: weft_core::voice::Heard,
+    /// It takes no more sound.
+    pub closed: bool,
     /// It is all that was said.
     pub done: bool,
     /// Why not all of it was read, by its code.
@@ -848,9 +850,9 @@ impl ProjectClient {
             Event::Notices { away } => self.away = away,
             Event::Presence { .. } | Event::RemoteAct { .. } | Event::Signal(_) => {}
             Event::Voice { view } => self.voice = Some(view),
-            Event::Heard { listening, text, open, done, fault } => {
+            Event::Heard { listening, text, open, closed, done, fault } => {
                 let words = weft_core::voice::Heard { text, open };
-                self.heard.push(Heard { listening, words, done, fault });
+                self.heard.push(Heard { listening, words, closed, done, fault });
             }
             Event::Remote { view } => {
                 self.remote = Some(view);

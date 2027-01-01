@@ -41,8 +41,6 @@ impl WeftDesktopApp {
                 self.voice_act(VoiceAct::Add(id));
             }
             SheetAct::VoiceRemove(id) => self.voice_act(VoiceAct::Remove(id)),
-            SheetAct::VoiceTest => self.test_voice(),
-            SheetAct::VoiceNoKey => self.voice_act(VoiceAct::Key(None)),
             SheetAct::EditSetting(key) => self.edit_setting(key),
             SheetAct::CommitSetting => self.commit_setting(),
             SheetAct::DropSetting => self.drop_setting(),
@@ -150,14 +148,6 @@ impl WeftDesktopApp {
         }
     }
 
-    /// The speech service tried, as it is typed.
-    fn test_voice(&mut self) {
-        if self.settings.editing.as_ref().is_some_and(|k| k[0] == "voice") {
-            self.commit_setting();
-        }
-        self.voice_act(VoiceAct::Test);
-    }
-
     /// A setting's field, open with what is set now.
     fn edit_setting(&mut self, key: Vec<String>) {
         let now = self.field_now(&key);
@@ -168,14 +158,15 @@ impl WeftDesktopApp {
 
     /// What was typed for a setting is kept, and its field closes.
     fn commit_setting(&mut self) {
+        // A language is added by its row, not by Enter.
+        if self.settings.editing.as_ref().is_some_and(|k| k[0] == "voice") {
+            return;
+        }
         let Some(key) = self.settings.editing.take() else {
             self.typing.focus = self.rest();
             return;
         };
         let text = self.settings.field.text().trim().to_string();
-        if key[0] == "voice" {
-            return self.voice_typed(key, text);
-        }
         self.typing.focus = self.rest();
         if let ["accounts", app, of] = key.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             return self.account_named(app, of, &text);

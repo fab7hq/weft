@@ -52,7 +52,7 @@ mod tests {
     fn a_failure_stops_the_run_and_what_follows_stays_waiting() {
         let mut steps = vec![step("true"), step("false"), step("true")];
         let mut shown = 0;
-        proceed(&crate::outside::Machine, &mut steps, |_| shown += 1);
+        proceed(&crate::outside::Machine::default(), &mut steps, |_| shown += 1);
         let marks: Vec<Mark> = steps.iter().map(|s| s.mark).collect();
         assert_eq!(marks, [Mark::Done, Mark::Failed, Mark::Waiting]);
         assert_eq!(shown, 3, "each start, then the end");
@@ -61,11 +61,11 @@ mod tests {
     #[test]
     fn a_step_that_may_fail_lets_the_next_one_run() {
         let mut steps = vec![step("false").may_fail(), step("true")];
-        proceed(&crate::outside::Machine, &mut steps, |_| {});
+        proceed(&crate::outside::Machine::default(), &mut steps, |_| {});
         let marks: Vec<Mark> = steps.iter().map(|s| s.mark).collect();
         assert_eq!(marks, [Mark::Done, Mark::Done], "the install still ran");
         let mut steps = vec![step("false").may_fail(), step("false")];
-        proceed(&crate::outside::Machine, &mut steps, |_| {});
+        proceed(&crate::outside::Machine::default(), &mut steps, |_| {});
         let marks: Vec<Mark> = steps.iter().map(|s| s.mark).collect();
         assert_eq!(marks, [Mark::Done, Mark::Failed], "and its own failure is the one that counts");
     }

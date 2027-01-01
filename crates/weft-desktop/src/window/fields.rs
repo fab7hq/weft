@@ -14,11 +14,11 @@ impl GpuiDesktopView {
         path: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((element, dot)) = self.field_words(el, which, text_style, cx) else {
+        let Some(element) = self.field_words(el, which, text_style, cx) else {
             return d.into_any_element();
         };
         let d = d.flex().flex_row().items_center().gap(px(8.)).cursor_text();
-        let mut field_box = Self::field_pointer(d, which, dot, cx).child(element);
+        let mut field_box = Self::field_pointer(d, which, cx).child(element);
         // What sits inside the field beside its words.
         for (idx, child) in el.children.iter().enumerate() {
             let child_path = format!("{path}/{idx}");
@@ -34,38 +34,29 @@ impl GpuiDesktopView {
         field_box.into_any_element()
     }
 
-    /// A field's words as they are drawn now, and how many bytes stand for
-    /// one of the text's own. `None` when the field is not there.
+    /// A field's words as they are drawn now. `None` when the field is not
+    /// there.
     fn field_words(
         &self,
         el: &Element,
         which: Focus,
         text_style: InheritedText,
         cx: &mut Context<Self>,
-    ) -> Option<(FieldElement<Self>, usize)> {
+    ) -> Option<FieldElement<Self>> {
         let snapshot = self.shared.lock().ok().and_then(|mut g| {
             let is_focused = g.app.typing.focus == which;
-            let secret = which == Focus::Setting && g.app.types_a_key();
             let open = g.app.open_words().filter(|_| which == Focus::Message);
             field(&mut g.app, which).map(|f| {
                 let text = f.text().to_string();
                 let all = (f.selection(), f.cursor(), f.marked.clone(), f.shape());
-                (is_focused, secret, open, text, all)
+                (is_focused, open, text, all)
             })
         });
-        let (is_focused, secret, open, mut text, all) = snapshot?;
-        let (mut selection, mut cursor, mut marked, shape) = all;
-        // A key is drawn as dots, one for each byte of it.
-        let dot = if secret { '•'.len_utf8() } else { 1 };
-        if secret {
-            text = "•".repeat(text.len());
-            selection = selection.start * dot..selection.end * dot;
-            cursor *= dot;
-            marked = None;
-        }
+        let (is_focused, open, text, all) = snapshot?;
+        let (selection, cursor, marked, shape) = all;
         // Only the focused field's paint is kept for the pointer and the input method.
         let painted = if is_focused { Rc::clone(&self.painted) } else { Rc::default() };
-        let element = FieldElement {
+        Some(FieldElement {
             view: cx.entity(),
             focus: self.focus_handle.clone(),
             focused: is_focused,
@@ -78,13 +69,11 @@ impl GpuiDesktopView {
             shape,
             look: field_look(el, which, text_style),
             painted,
-        };
-        Some((element, dot))
+        })
     }
 
     /// The pointer on a field: a press places the caret, a drag selects.
-    /// `dot` bytes are drawn for one of the text's own.
-    fn field_pointer(d: Div, which: Focus, dot: usize, cx: &mut Context<Self>) -> Div {
+    fn field_pointer(d: Div, which: Focus, cx: &mut Context<Self>) -> Div {
         d.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -98,7 +87,6 @@ impl GpuiDesktopView {
                 let was = guard.app.typing.focus == which;
                 guard.app.typing.focus = which;
                 let at = if was { this.painted.borrow().index_for(e.position) } else { None };
-                let at = at.map(|at| at / dot);
                 if let Some(f) = field(&mut guard.app, which)
                     && let Some(at) = at
                 {
@@ -117,7 +105,7 @@ impl GpuiDesktopView {
             }
             let Some(at) = this.painted.borrow().index_for(e.position) else { return };
             if let Some(f) = field(&mut guard.app, which) {
-                f.select_to(at / dot);
+                f.select_to(at);
             }
             cx.notify();
         }))
