@@ -59,6 +59,8 @@ pub(super) struct Left {
     pub session: u32,
     /// The words of the first process of it that still runs.
     pub name: String,
+    /// When the first of it that still runs began.
+    pub began: Option<i64>,
     /// The shell that ran it is gone: no harness knows of it.
     pub alone: bool,
     /// The process session that it was started from: a sandbox runs its
@@ -215,6 +217,7 @@ impl Seen {
             Some(Left {
                 session: *session,
                 name: name(&all)?,
+                began: members.first().and_then(|p| crate::process::began(&p.start)),
                 alone: !members.iter().any(|p| p.pid == *session),
                 under: above(*session).filter(|up| sessions.contains_key(up)),
             })

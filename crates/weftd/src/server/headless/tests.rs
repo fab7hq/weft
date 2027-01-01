@@ -18,7 +18,9 @@ cd "$(dirname "$0")" || exit 1
 echo "$WEFT_PANE_TOKEN" > token
 own() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
 if [ "$1" != headless ]; then
-  own /bin/sleep 605 &
+  # A helper of its own, there before it says that it runs.
+  rm -f helps; own /bin/sh -c 'touch helps; exec /bin/sleep 605' &
+  while [ ! -e helps ]; do sleep 0.01; done
   echo "terminal $*" >> log
   trap 'echo "terminal ends" >> log; exit' HUP TERM
   stty -echo

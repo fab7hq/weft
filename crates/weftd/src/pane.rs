@@ -16,6 +16,9 @@ use weft_term::Term;
 /// A terminal's answers to the questions in a chunk, until they are written.
 type Answers = Arc<Mutex<Vec<Vec<u8>>>>;
 
+/// Where a pane's chunks go, each with its number.
+type Prints = Sender<(u64, Vec<u8>)>;
+
 /// Feed a chunk to the terminal and number it, then write its answers to
 /// any questions in it once the terminal is let go: a harness that is not
 /// reading its input makes the write wait, and the screen must not be held
@@ -116,6 +119,12 @@ impl Pane {
         let answer = typed.clone();
         let seq = Arc::new(AtomicU64::new(0));
         let (prints, printed) = channel();
+        let prints = Arc::new(Mutex::new(Some(prints)));
+        let (read, all_read) = channel();
+        if let Some(pid) = child.process_id() {
+            let prints = Arc::clone(&prints);
+            std::thread::spawn(move || over(pid, &all_read, &prints));
+        }
         let mut reader = pair.master.try_clone_reader()?;
         let sink = Arc::clone(&term);
         let numbering = Arc::clone(&seq);
@@ -131,8 +140,11 @@ impl Pane {
                 });
                 // The same bytes go to whoever is streaming this pane, so a
                 // client rebuilds the screen from the harness's own output.
-                let _ = prints.send((number, bytes));
+                if let Some(prints) = prints.lock().expect("prints").as_ref() {
+                    let _ = prints.send((number, bytes));
+                }
             }
+            let _ = read.send(());
         });
 
         Ok(Self {
@@ -147,7 +159,7 @@ impl Pane {
     }
 
     /// Every byte this pane prints, from its first, each chunk with its
-    /// number. For its one listener.
+    /// number, until its program has ended. For its one listener.
     pub fn stream_output(&mut self) -> Receiver<(u64, Vec<u8>)> {
         self.printed.take().expect("a pane has one listener")
     }
@@ -200,6 +212,15 @@ impl Pane {
     pub fn send(&mut self, bytes: &[u8]) -> Result<()> {
         Ok(self.typed.send(bytes.to_vec())?)
     }
+}
+
+/// Close what a pane prints once its program `pid` has ended and what it
+/// printed is read. The terminal alone does not tell: on Linux what the program
+/// left behind keeps it open.
+fn over(pid: u32, all_read: &Receiver<()>, prints: &Mutex<Option<Prints>>) {
+    crate::process::until_ended(pid);
+    let _ = all_read.recv_timeout(std::time::Duration::from_millis(500));
+    prints.lock().expect("prints").take();
 }
 
 /// How long what an agent started has, once told to hang up, before it is
@@ -398,6 +419,30 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let text = pane.with_term(|t| t.contents());
         assert!(text.contains("bg=rgb:ffff/ffff/ffff;"), "white: {text:?}");
+        pane.stop();
+    }
+
+    /// What it left behind has its terminal open still.
+    #[test]
+    fn a_pane_is_over_when_its_program_has_ended() {
+        let script = "perl -MPOSIX -e 'POSIX::setsid(); open F, \">$ARGV[0]\"; print F $$; close F; \
+             exec \"sleep\", \"300\"' \"$0\" & while [ ! -e \"$0\" ]; do sleep 0.02; done; echo last";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("left").display().to_string();
+        let args = ["-c", script, &file];
+        let mut pane =
+            Pane::spawn_args("test", "bash", &args, "/tmp", &[], (24, 80), false).unwrap();
+        let (printed, mut said) = (pane.stream_output(), Vec::new());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let closed = loop {
+            match printed.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+                Ok((_, bytes)) => said.extend(bytes),
+                Err(e) => break e == std::sync::mpsc::RecvTimeoutError::Disconnected,
+            }
+        };
+        end_now(&[std::fs::read_to_string(&file).unwrap().parse().unwrap()]);
+        assert!(closed, "still open: {:?}", String::from_utf8_lossy(&said));
+        assert!(String::from_utf8_lossy(&said).contains("last"), "all it printed");
         pane.stop();
     }
 

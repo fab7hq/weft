@@ -287,14 +287,7 @@ fn keep_last(mut stderr: impl Read, kept: &Mutex<Vec<u8>>) {
 /// that it is gone. Its output alone does not tell: a command it left behind
 /// keeps that open.
 fn gone(pid: u32, all_read: &Receiver<()>, errors: &Mutex<Vec<u8>>, events: &Events) {
-    // SAFETY: `info` is a zeroed `siginfo_t` the kernel fills in. `WNOWAIT`
-    // leaves the process to be waited for by its `Child`.
-    while unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
-    } == -1
-        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-    {}
+    crate::process::until_ended(pid);
     let _ = all_read.recv_timeout(Duration::from_millis(500));
     let events = events.lock().expect("events").take();
     if let Some(events) = events {
@@ -346,7 +339,8 @@ pub(super) fn watch(
             before = all.iter().map(|l| (l.session, known(l.session))).collect();
             let told_of = |l: &Left| match &first {
                 None => l.alone,
-                Some(first) => first.get().is_some_and(|first| before[&l.session] >= *first),
+                // By when it began: it may be seen a look later than that.
+                Some(first) => first.get().is_some_and(|first| l.began >= Some(*first)),
             };
             let left: Vec<_> = all.into_iter().filter(told_of).collect();
             let part = |l: &Left| l.under.is_some_and(|up| left.iter().any(|l| l.session == up));
@@ -547,6 +541,38 @@ wait"#;
         assert!(!running(pid));
         assert!(session.seen.lock().unwrap().left().iter().any(|l| l.name == "sleep 601"));
         assert!(events.recv_timeout(LOOK * 3).is_err(), "nothing else is told of");
+    }
+
+    /// Weft looks now and then: what the harness's terminal started just before
+    /// its first turn may be seen only after that.
+    #[test]
+    fn in_a_terminal_what_began_before_the_first_turn_is_the_harness_s_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"own() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
+while [ ! -e helper ]; do sleep 0.02; done; own /bin/sleep 606 &
+while [ ! -e command ]; do sleep 0.02; done; own /bin/sleep 607 &
+sleep 608"#;
+        let mut harness =
+            Command::new("/bin/sh").args(["-c", script]).current_dir(dir.path()).spawn().unwrap();
+        let seen = Arc::new(Mutex::new(Seen::new(harness.id(), "helper", dir.path())));
+        let (tell, events) = std::sync::mpsc::channel();
+        let first = Arc::new(OnceLock::new());
+        let tell = move |event| {
+            let _ = tell.send(event);
+        };
+        // Its first look is over, and the next is a while away.
+        watch(Arc::downgrade(&seen), Some(first.clone()), tell);
+        std::thread::sleep(LOOK / 5);
+        std::fs::write(dir.path().join("helper"), "").unwrap();
+        std::thread::sleep(LOOK / 5);
+        first.set(now_millis()).unwrap();
+        std::thread::sleep(LOOK / 5);
+        std::fs::write(dir.path().join("command"), "").unwrap();
+        let Event::Began(one) = next(&events) else { panic!("not told") };
+        assert_eq!(one.name, "sleep 607");
+        assert!(events.recv_timeout(LOOK * 3).is_err(), "nothing else is told of");
+        seen.lock().unwrap().end();
+        harness.wait().unwrap();
     }
 
     /// Its harness has no call that stops one command: its processes are ended.

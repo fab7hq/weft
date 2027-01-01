@@ -215,6 +215,41 @@ pub fn life(pid: u32) -> Option<Life> {
     stat(pid).map(|(_, life)| life)
 }
 
+/// Back once `pid`, a process weftd started, has ended. It is left to be
+/// waited for by its `Child`.
+pub fn until_ended(pid: u32) {
+    // SAFETY: `info` is a zeroed `siginfo_t` the kernel fills in.
+    while unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+    } == -1
+        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+    {}
+}
+
+/// When a process with this start time began, in milliseconds since 1970.
+#[cfg(target_os = "macos")]
+pub fn began(start: &str) -> Option<i64> {
+    start.parse::<f64>().ok().map(|s| (s * 1e3) as i64)
+}
+
+/// Linux counts it from the system's own start, in whole ticks of a hundredth
+/// of a second. This is the end of its tick: never before it began.
+#[cfg(target_os = "linux")]
+pub fn began(start: &str) -> Option<i64> {
+    let ticks: i64 = start.parse().ok()?;
+    let mut up = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: one constant is asked for, and one time is written, to `up`.
+    let (rate, got) = unsafe {
+        (libc::sysconf(libc::_SC_CLK_TCK), libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up))
+    };
+    if rate <= 0 || got != 0 {
+        return None;
+    }
+    let up = i64::from(up.tv_sec) * 1000 + i64::from(up.tv_nsec) / 1_000_000;
+    Some(crate::turns::now_millis() - up + (ticks + 1) * 1000 / i64::from(rate))
+}
+
 /// `KERN_PROCARGS2` holds `argc`, the executable's path, padding, then argv.
 #[cfg(target_os = "macos")]
 fn argv(pid: u32) -> Option<Vec<String>> {
@@ -358,6 +393,21 @@ mod tests {
     #[test]
     fn a_process_that_is_not_there_says_nothing() {
         assert_eq!(info(u32::MAX - 7), None);
+    }
+
+    /// It is asked a while later, by other clocks than the one it began by.
+    #[test]
+    fn when_a_process_began_is_told_to_the_moment() {
+        let now = crate::turns::now_millis;
+        let before = now();
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let after = now();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let at = began(&life(child.id()).unwrap().start).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // To the hundredth of a second on Linux, and never too early.
+        assert!((before..=after + 20).contains(&at), "{before} {at} {after}");
     }
 
     /// A recorded process runs while its pid has its start time; one
