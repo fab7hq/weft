@@ -454,6 +454,19 @@ fn each_tab_keeps_its_own_place_in_its_conversation() {
         show(cx, None);
         assert!(at_end(cx, second), "at its end");
         assert!(cx.debug_bounds("scroll to end").is_none(), "at its end, no button");
+        // Scrolled up again, a message sent is seen.
+        handle(cx, second).scroll_to(up);
+        show(cx, None);
+        assert!(!at_end(cx, second), "scrolled up");
+        {
+            let mut g = shared.lock().unwrap();
+            let app = &mut g.app;
+            app.message_field().set_text("And the docs");
+            app.dispatch(PaneAct::SendMessage);
+            g.dirty = true;
+        }
+        show(cx, None);
+        assert!(at_end(cx, second), "where the message stands");
     });
 }
 

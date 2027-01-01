@@ -73,6 +73,7 @@ impl WeftDesktopApp {
         let before = self.owed_acts();
         self.acts.dispatching = true;
         self.act(action);
+        self.uncover_requests();
         self.acts.dispatching = false;
         let ids: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
         if !ids.is_empty() {

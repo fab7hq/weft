@@ -197,6 +197,30 @@ fn the_side_pane_shows_what_runs_and_stops_one_thing_alone() {
     assert!(app.render().find_layer("side pane").is_none());
 }
 
+/// In a narrow pane it lies over the conversation, and so over what is asked.
+#[test]
+fn the_side_pane_over_a_request_closes_once_for_it() {
+    let asks = |id: u64| {
+        with(
+            json!({"turn": true, "asks": [{"id": id, "tool": "Bash", "command": "ls", "input": {}, "for_session": true}]}),
+        )
+    };
+    let side = |app: &WeftDesktopApp| app.state.panes.groups[0].side;
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    app.dispatch(PaneAct::ToggleSide(0));
+    told(&mut app, &mut wire, asks(1));
+    assert!(side(&app), "beside it, both are seen");
+
+    app.set_window_bounds(0.0, 0.0, 560.0, 700.0);
+    app.state.settings.sidebar_open = false;
+    told(&mut app, &mut wire, asks(2));
+    assert!(!side(&app));
+    app.dispatch(PaneAct::ToggleSide(0));
+    assert!(side(&app), "opened again, it stays");
+    told(&mut app, &mut wire, asks(3));
+    assert!(!side(&app), "the next one closes it too");
+}
+
 /// Its conversation is read by its own id, takes what it changes in place, and
 /// leaves nothing to write in until its lead is back.
 #[test]

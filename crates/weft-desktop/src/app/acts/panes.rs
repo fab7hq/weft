@@ -131,12 +131,37 @@ impl WeftDesktopApp {
             _ => {
                 self.message_field().set_text("");
                 self.set_step(&tab.project, tab.pane, None);
+                self.spoke = Some((tab.project.clone(), tab.pane));
                 if let Some(t) = self.talks.get_mut(&(tab.project, tab.pane)) {
                     t.added.clear();
                 }
             }
         }
         self.message_changed();
+    }
+
+    /// A side pane that lies over its agent's conversation closes as the agent
+    /// asks something, so the request is not under it. Opened again, it stays.
+    pub(in crate::app) fn uncover_requests(&mut self) {
+        let panes = &self.state.panes;
+        let wide = crate::panes_view::pane_width(panes, self.panes_width());
+        let asked = |g: &weft_core::state::SavedTabGroup| {
+            let tab = g.tabs.get(g.active_tab.min(g.tabs.len().saturating_sub(1)))?;
+            let ask = self.client(&tab.project)?.agent(tab.pane)?.asks.first()?;
+            crate::panes_view::side_covers(&self.files, tab, wide)
+                .then(|| (tab.project.clone(), tab.pane, ask.id))
+        };
+        let now: Vec<_> = panes.groups.iter().map(asked).collect();
+        let was = std::mem::replace(&mut self.covered, now);
+        let mut closed = false;
+        for (i, (group, now)) in self.state.panes.groups.iter_mut().zip(&self.covered).enumerate() {
+            if now.is_some() && was.get(i) != Some(now) {
+                closed |= std::mem::take(&mut group.side);
+            }
+        }
+        if closed {
+            let _ = self.save_state();
+        }
     }
 
     /// The panes laid out anew are kept, or why they were not is said.

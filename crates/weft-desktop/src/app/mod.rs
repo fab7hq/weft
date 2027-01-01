@@ -160,6 +160,12 @@ pub struct WeftDesktopApp {
     pub unfolded_steps: HashSet<(PathBuf, u32, usize)>,
     /// What the window holds of each agent that runs with no terminal.
     pub(crate) talks: HashMap<(PathBuf, u32), session::Talk>,
+    /// Whose message was just sent: the window takes its conversation to the
+    /// end.
+    pub(crate) spoke: Option<(PathBuf, u32)>,
+    /// The request each pane's side pane lay over when last looked at, so it
+    /// closes for each once.
+    covered: Vec<Option<(PathBuf, u32, u64)>>,
     /// The message being spoken.
     pub(crate) speech: speech::Speech,
     /// The files added to messages that the window has yet to make ready.
@@ -201,6 +207,8 @@ impl WeftDesktopApp {
             acts: Default::default(),
             unfolded_steps: HashSet::new(),
             talks: HashMap::new(),
+            spoke: None,
+            covered: Vec::new(),
             speech: Default::default(),
             to_make_ready: Vec::new(),
             last_added: 0,

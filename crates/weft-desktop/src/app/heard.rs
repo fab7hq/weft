@@ -151,6 +151,7 @@ impl WeftDesktopApp {
             self.settle();
             self.note_running();
             self.coach_in_front();
+            self.uncover_requests();
             let remotes: u64 = self.store.clients.iter().map(|c| c.remotes).sum();
             if self.store.remote_asked.is_some_and(|was| was != remotes) {
                 self.store.remote_asked = None;

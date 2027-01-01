@@ -261,7 +261,11 @@ impl GpuiDesktopView {
     /// The window's tree, built from the app.
     fn built(&self) -> Element {
         match self.shared.lock() {
-            Ok(guard) => {
+            Ok(mut guard) => {
+                // What the person says is seen, wherever they had scrolled to.
+                if let Some((project, pane)) = guard.app.spoke.take() {
+                    self.to_its_end(&project, pane);
+                }
                 let mut tree = guard.app.render();
                 keep_whole_in_scrolls(&mut tree);
                 tree

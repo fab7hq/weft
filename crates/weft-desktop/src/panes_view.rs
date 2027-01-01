@@ -495,7 +495,7 @@ fn pane_body(pane: &Pane) -> Element {
     let Some(agent) = agent_of(props, tab) else {
         return render_no_agent(props, pane.at, tab, pane.split);
     };
-    let width = pane_width(props, props.panes.groups.len());
+    let width = pane_width(props.panes, props.width);
     let (head, said) = match sub_agent(props, tab, agent) {
         Some((head, said)) => (Some(head), said),
         None => (None, render_conversation_viewport(props, pane.at, tab, agent, None)),
@@ -723,13 +723,20 @@ pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u
     menu
 }
 
-/// How wide a pane is: the panes side by side share the width evenly.
-fn pane_width(props: &PanesProps, groups: usize) -> f32 {
-    let across = match (props.panes.layout, groups) {
+/// Whether the side pane lies over the conversation of `tab` in a pane `pane`
+/// wide. A file's page would be drawn over it, so beside a file it has its
+/// own room.
+pub(crate) fn side_covers(files: &crate::files::Files, tab: &SavedPaneTab, pane: f32) -> bool {
+    pane < crate::side::FITS && files.of(&tab.project, tab.pane).is_none()
+}
+
+/// How wide each pane is in `width`: those side by side share it evenly.
+pub(crate) fn pane_width(panes: &SavedPanesLayout, width: f32) -> f32 {
+    let across = match (panes.layout, panes.groups.len()) {
         (_, 1) | (SplitLayout::TwoRows, 2) => 1.0,
         _ => 2.0,
     };
-    props.width / across
+    width / across
 }
 
 /// The conversation with the file its agent has open beside it, the divider
@@ -776,9 +783,8 @@ fn with_side(
     (client, s): (&ProjectClient, &Session),
     pane: f32,
 ) -> Element {
-    use crate::side::{FITS, WIDTH};
-    // A file's page would be drawn over it, so beside a file it has its own room.
-    let over = pane < FITS && props.files.of(&tab.project, tab.pane).is_none();
+    use crate::side::WIDTH;
+    let over = side_covers(props.files, tab, pane);
     let room = if over { pane } else { pane - WIDTH as f32 };
     let open = props.sub_agents.get(&(tab.project.clone(), tab.pane)).map(|(_, id)| id.as_str());
     let side = crate::side::render(client, s, open);

@@ -122,6 +122,16 @@ impl GpuiDesktopView {
         .detach();
     }
 
+    /// A conversation scrolled to its end, and kept there as it grows.
+    pub(super) fn to_its_end(&self, project: &std::path::Path, pane: u32) {
+        let id = crate::panes_view::conversation_id(project, pane);
+        let key = crate::gpui::scroll_key("pane conversation", &id);
+        if let Some(listed) = self.lists.borrow().get(&key) {
+            listed.state.scroll_to_end();
+            listed.state.set_follow_mode(FollowMode::Tail);
+        }
+    }
+
     pub(super) fn dispatch_action(
         &mut self,
         action: Action,
@@ -139,12 +149,7 @@ impl GpuiDesktopView {
             }
             // A conversation's scroll is the window's; the terminal's is the app's.
             Action::Pane(PaneAct::ToEnd { project, pane }) => {
-                let id = crate::panes_view::conversation_id(project, *pane);
-                let key = crate::gpui::scroll_key("pane conversation", &id);
-                if let Some(listed) = self.lists.borrow().get(&key) {
-                    listed.state.scroll_to_end();
-                    listed.state.set_follow_mode(FollowMode::Tail);
-                }
+                self.to_its_end(project, *pane);
                 cx.notify();
             }
             Action::Window(WindowAct::Copy(words)) => {
