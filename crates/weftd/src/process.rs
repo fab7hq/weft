@@ -84,7 +84,7 @@ pub fn end_group(leader: u32) {
 /// Whether the process a session's receipts name still runs: that pid, with
 /// that start time, and not a zombie.
 pub fn alive(p: &weft_core::sessions::Process) -> bool {
-    info(p.pid).is_some_and(|me| me.start == p.start && !me.zombie)
+    life(p.pid).is_some_and(|me| me.start == p.start && !me.zombie)
 }
 
 /// Whether a recorded process is, still, a harness's shared server: that
