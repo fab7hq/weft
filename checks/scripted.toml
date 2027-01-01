@@ -1,0 +1,58 @@
+# The scripted agent's harness file, for Weft Dev alone: `scripted-agent`
+# beside it says what it does. `bin/reinstall-local --dev` installs both.
+title = "Scripted"
+program = "scripted-agent"
+verified = "1.0.0"
+resume = ["--resume"]
+
+[config]
+default = ".scripted"
+
+[sign_in]
+command = ["login"]
+out = ["logout"]
+
+[trust]
+file = "trusted.json"
+folders = "folders"
+covers = "folder"
+
+[headless]
+speaks = "acp"
+command = ["acp"]
+question = "_x.ai/ask_user_question"
+request = { command = "command", about = ["description"] }
+tools = { run_terminal_command = "Shell", read_file = "Read", search_replace = "Edit" }
+plan_mode = "plan"
+plan_ready = "_x.ai/exit_plan_mode"
+signed_in = "/_meta/defaultAuthMethodId"
+lists = { forget = ["sessions", "delete"] }
+subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id", name = "description", how = "status", stop = { method = "_x.ai/subagent/cancel", id = "subagentId" } }
+left = { began = "_x.ai/task_backgrounded", id = "/update/task_id", name = "/update/command", ended = "_x.ai/task_completed", ended_id = "/update/task_snapshot/task_id", exit = "/update/task_snapshot/exit_code", stopped = "/update/task_snapshot/explicitly_killed", stop = { method = "_x.ai/task/kill", id = "taskId" } }
+context = { used = "/_meta/totalTokens", model = "/_meta/modelId", size = "/_meta/totalContextTokens" }
+queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningPromptId" }
+own_turn = { method = "_x.ai/session_notification", ended = "turn_completed", how = "stop_reason" }
+
+[plugin]   # it says that Fab7's plugin is there, so nothing is left to set up
+list = ["plugin", "list"]
+
+[plugin.listing]
+installed = ["."]
+available = []
+name = "name"
+
+[steps]
+commands = { plan = "/plan", implement = "/goal", review = "/code-review" }
+
+[conversation]
+verified = "scripted 1.0.0"
+path = "transcript_path"
+find = "sessions/*/{session}/record.jsonl"
+time = "at"
+person = { when = { by = "person" }, text = "text" }
+agent = { when = { by = "agent" }, text = "text" }
+steps = { when = { by = "step" }, tool = "tool", input = "input", call = "call" }
+outcomes = { when = { by = "outcome" }, call = "call", failed = { failed = true } }
+argument = { run_terminal_command = "command", read_file = "path", search_replace = "file_path" }
+commands = ["run_terminal_command"]
+names = { run_terminal_command = "Run", read_file = "Read", search_replace = "Update" }

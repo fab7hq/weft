@@ -90,6 +90,7 @@ pub(super) fn reads_as_drawn(el: &Element) -> bool {
     el.field.is_some()
         || el.ends.is_some()
         || el.on_point
+        || el.off_point
         || el.tag == "viewer"
         || el.children.iter().any(reads_as_drawn)
 }
@@ -183,6 +184,9 @@ impl GpuiDesktopView {
                 part
             }
         };
+        if self.read_aloud.get() {
+            return place.child(part).into_any_element();
+        }
         part.cached(placing).into_any_element()
     }
 

@@ -243,11 +243,7 @@ impl GpuiDesktopView {
                 Focus::TeamRow => guard.app.dispatch(TeamAct::SendRow),
                 _ => {}
             },
-            // Escape leaves the field.
-            Outcome::Leave => {
-                guard.app.typing.focus = Focus::Terminal;
-                guard.app.settle();
-            }
+            Outcome::Leave => guard.app.leave_field(which),
             Outcome::Changed | Outcome::Nothing => {}
         }
         guard.app.typed();

@@ -115,7 +115,6 @@ impl WeftDesktopApp {
                         | PaneAct::ToggleTerminalWaits(_)
                         | PaneAct::Session {
                             act: SessionAct::Menu(_)
-                                | SessionAct::Step(_)
                                 | SessionAct::TakeOff(_)
                                 | SessionAct::Effort(_)
                                 | SessionAct::Message { .. },

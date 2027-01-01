@@ -4,9 +4,7 @@
 use weft_core::session::Runs;
 
 use super::*;
-use crate::action::{
-    Action, BarAct, FootMenu, Menu, Notified, PaneAct, SessionAct, SheetAct, WindowAct,
-};
+use crate::action::{Action, BarAct, Menu, Notified, PaneAct, SessionAct, SheetAct, WindowAct};
 use crate::keys::Shortcut;
 
 /// Two clicks on one button closer than this are one.
@@ -297,6 +295,19 @@ impl WeftDesktopApp {
         false
     }
 
+    /// Escape in a field of the window's: in the message, a step picked for it
+    /// is taken off first. Else the keyboard leaves the field.
+    pub(crate) fn leave_field(&mut self, which: Focus) {
+        if which == Focus::Message
+            && let Some((project, pane)) = self.front()
+            && self.step_of(&project, pane).is_some()
+        {
+            return self.set_step(&project, pane, None);
+        }
+        self.typing.focus = Focus::Terminal;
+        self.settle();
+    }
+
     fn put_away(&mut self) -> bool {
         // A field of a dialog or a page is left first; the message stays with
         // the Eval it is under.
@@ -304,12 +315,6 @@ impl WeftDesktopApp {
             !matches!(self.typing.focus, Focus::Button | Focus::Terminal | Focus::Message);
         let level = self.level();
         if level == MENU {
-            // Out of the ring by Escape is a message like any other again.
-            if self.dialogs.menu == Some(Menu::Foot(FootMenu::Ring))
-                && let Some((project, pane)) = self.front()
-            {
-                self.set_step(&project, pane, None);
-            }
             self.dispatch(WindowAct::ClosePopovers);
             return true;
         }

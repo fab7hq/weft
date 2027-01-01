@@ -1,0 +1,344 @@
+#!/usr/bin/python3
+"""A scripted agent, for looking at Weft without a model: it speaks the Agent
+Client Protocol as `scripted.toml` beside it says, and does what the words
+sent to it name. Without one it answers in a line.
+
+  do:tool        reads a file, then answers      do:edit     writes scripted.md in the project
+  do:permission  asks to run a command           do:question asks two questions
+  do:plan        offers a plan for a yes         do:list     keeps a list of its steps
+  do:slow        works 60 s, until stopped       do:command  leaves a command running 60 s
+  do:subagent    has a subagent work 20 s        do:wake     begins a turn by itself after 10 s
+  do:markdown    answers with every format       do:long     answers with 300 lines
+  do:fail        its turn fails                  do:gone     ends without a word
+  do:signout     is signed out, until its login
+
+Nothing it names is run: only do:edit writes, and only that one file."""
+import json, os, pathlib, sys, threading, time, uuid
+
+HOME = pathlib.Path(os.environ["HOME"]) / ".scripted"
+out_lock = threading.Lock()
+MODELS = {"scripted-large": ["low", "medium", "high"], "scripted-small": []}
+state = {"session": None, "folder": ".", "model": "scripted-large", "effort": "medium", "mode": "default", "used": 12000}
+stop, tasks, answers, held = threading.Event(), {}, {}, []
+
+
+def send(message):
+    with out_lock:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        sys.stdout.flush()
+
+
+def note(method, update, session=None):
+    send({"method": method, "params": {"sessionId": session or state["session"], "update": update}})
+
+
+def update(kind, session=None, **more):
+    note("session/update", {"sessionUpdate": kind, **more}, session)
+
+
+def keep(by, **more):
+    folder = HOME / "sessions" / state["folder"].strip("/").replace("/", "-") / state["session"]
+    folder.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"
+    with open(folder / "record.jsonl", "a") as f:
+        f.write(json.dumps({"at": at, "by": by, **more}) + "\n")
+
+
+def say(text, pause=0.02):
+    for start in range(0, len(text), 60):
+        update("agent_message_chunk", content={"type": "text", "text": text[start:start + 60]})
+        time.sleep(pause)
+    keep("agent", text=text)
+
+
+def ask(method, params):
+    """What the person answers; None once the turn is stopped."""
+    key = "ask-" + uuid.uuid4().hex[:8]
+    send({"id": key, "method": method, "params": {"sessionId": state["session"], **params}})
+    while key not in answers:
+        if stop.wait(0.05):
+            return None
+    return answers.pop(key)
+
+
+def tool(name, title, pause=0.6, ok=True, **given):
+    call = "call_" + uuid.uuid4().hex[:8]
+    update("tool_call", toolCallId=call, title=title, name=name, rawInput=given, status="in_progress")
+    keep("step", tool=name, input=given, call=call)
+    stop.wait(pause)
+    update("tool_call_update", toolCallId=call, status="completed" if ok else "failed", rawOutput={"exit_code": 0 if ok else 1})
+    keep("outcome", call=call, failed=not ok)
+    return call
+
+
+def after(seconds, then):
+    timer = threading.Timer(seconds, then)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def own_turn(text):
+    say(text)
+    note("_x.ai/session_notification", {"sessionUpdate": "turn_completed", "stop_reason": "end_turn"})
+
+
+def do_tool(_):
+    tool("read_file", "read_file", path="README.md")
+    tool("run_terminal_command", "run_terminal_command", command="ls -la", description="Look around")
+    say("I read `README.md` and looked at the folder.")
+
+
+def do_permission(_):
+    given = {"command": "npm install --save-dev vitest", "description": "Install the test runner"}
+    options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Deny", "kind": "reject_once"}]
+    said = ask("session/request_permission", {"toolCall": {"toolCallId": "call_ask", "title": "run_terminal_command", "rawInput": given}, "options": options})
+    if said is None:
+        return "cancelled"
+    yes = (said.get("outcome") or {}).get("optionId") == "yes"
+    if yes:
+        tool("run_terminal_command", "run_terminal_command", **given)
+    say("You allowed it." if yes else "You denied it, so nothing was installed.")
+
+
+def do_question(_):
+    asked = [
+        {"question": "Which colour should the button be?", "options": [
+            {"label": "Blue", "description": "As every other main button"}, {"label": "Green", "description": "As the done state"}]},
+        {"question": "Which pages get it?", "multiSelect": True, "options": [
+            {"label": "Home", "description": ""}, {"label": "Settings", "description": ""}, {"label": "Login", "description": ""}]},
+    ]
+    said = ask("_x.ai/ask_user_question", {"questions": asked})
+    if said is None:
+        return "cancelled"
+    say("You answered: " + json.dumps(said.get("answers", {}), ensure_ascii=False))
+
+
+def do_plan(_):
+    plan = "# Plan\n\n1. Read the login code.\n2. Refresh the token 60 s earlier.\n3. Run the tests.\n\nDone means the tests pass after a wake."
+    said = ask("_x.ai/exit_plan_mode", {"toolCallId": "call_plan", "planContent": plan})
+    if said is None:
+        return "cancelled"
+    say("The plan is approved." if said.get("outcome") == "approved" else "The plan is turned down. What should change?")
+
+
+def do_list(_):
+    steps = ["Read the login code", "Refresh the token earlier", "Run the tests"]
+    for now in range(len(steps) + 1):
+        status = lambda n: "completed" if n < now else "in_progress" if n == now else "pending"
+        update("plan", entries=[{"content": s, "status": status(n), "priority": "medium"} for n, s in enumerate(steps)])
+        if stop.wait(1.5):
+            return "cancelled"
+    say("All three steps are done.")
+
+
+def do_slow(_):
+    update("agent_thought_chunk", content={"type": "text", "text": "Looking at how the token is refreshed."})
+    for n in range(60):
+        if n % 10 == 0:
+            update("agent_message_chunk", content={"type": "text", "text": f"Still at work, {n} s.\n\n"})
+        if stop.wait(1):
+            return "cancelled"
+    say("Done after a minute.")
+
+
+def do_command(_):
+    name, command = "task_" + uuid.uuid4().hex[:6], "npm run dev"
+    tool("run_terminal_command", "run_terminal_command", command=command, description="Start the server")
+    note("_x.ai/task_backgrounded", {"sessionUpdate": "task_backgrounded", "task_id": name, "command": command})
+    tasks[name] = after(60, lambda: command_over(name, command, False))
+    say("The server runs in the background for a minute.")
+
+
+def command_over(name, command, killed):
+    if tasks.pop(name, None):
+        snapshot = {"task_id": name, "command": command, "exit_code": None if killed else 0, "explicitly_killed": killed}
+        note("_x.ai/task_completed", {"sessionUpdate": "task_completed", "task_snapshot": snapshot})
+
+
+def do_subagent(_):
+    child = str(uuid.uuid4())
+    note("_x.ai/session_notification", {"sessionUpdate": "subagent_spawned", "subagent_id": child, "child_session_id": child, "description": "Find other callers"})
+    update("user_message_chunk", child, content={"type": "text", "text": "Find who else calls refresh()."})
+    update("agent_message_chunk", child, content={"type": "text", "text": "Two other files call it: `sync.rs` and `push.rs`."})
+    tasks[child] = after(20, lambda: agent_over(child, "completed"))
+    say("A subagent looks for other callers.")
+
+
+def agent_over(child, how):
+    if tasks.pop(child, None):
+        note("_x.ai/session_notification", {"sessionUpdate": "subagent_finished", "subagent_id": child, "status": how})
+        if how == "completed":
+            own_turn("The subagent is done: two other files call it.")
+
+
+def do_wake(_):
+    say("I look at it again in ten seconds.")
+    after(10, lambda: own_turn("I looked again: the build is green."))
+
+
+def do_edit(_):
+    path = pathlib.Path(state["folder"]) / "scripted.md"
+    with open(path, "a") as f:
+        f.write(f"- Written at {time.strftime('%H:%M:%S')}\n")
+    tool("search_replace", "search_replace", file_path=str(path), new_string="- Written")
+    say("I added a line to `scripted.md`.")
+
+
+def do_markdown(_):
+    say("# A heading\n\nPlain words with **bold**, *italic*, `code` and [a link](https://example.com/a/very/long/path/that/goes/on/and/on/and/on/and/on/to/see/how/it/wraps).\n\n"
+        "- one\n- two\n  - two and a half\n\n1. first\n2. second\n\n> A quote.\n\n"
+        "| Name | Number | Note |\n| --- | ---: | --- |\n| Ada | 1 | short |\n| Grace | 22 | a longer note that has to wrap somewhere on a phone |\n\n"
+        "```rust\nfn main() {\n    println!(\"a long line of code that does not fit on a phone and has to scroll sideways instead of wrapping\");\n}\n```\n\n"
+        "<script>alert('not run')</script> and <b>not bold</b>\n\nTiếng Việt, 日本語, العربية, 🎛️.")
+
+
+def do_long(_):
+    say("\n".join(f"{n}. Line {n} of a long answer." for n in range(1, 301)), 0.005)
+
+
+def signed_out(out):
+    HOME.mkdir(parents=True, exist_ok=True)
+    (HOME / "signed-out").touch() if out else (HOME / "signed-out").unlink(missing_ok=True)
+
+
+def do_signout(_):
+    signed_out(True)
+    return {"error": {"code": -32000, "message": "Authentication required"}}
+
+
+def do_fail(_):
+    return {"error": {"code": -32603, "message": "The model is not available"}}
+
+
+def do_gone(_):
+    os._exit(3)
+
+
+DOES = {name[3:]: made for name, made in globals().items() if name.startswith("do_")}
+
+
+def queue():
+    """The prompts it holds, by the ids they were sent with: the first runs."""
+    told = {"sessionId": state["session"], "entries": [{"id": p} for p in held[1:]]}
+    send({"method": "_x.ai/queue/changed", "params": {**told, **({"runningPromptId": held[0]} if held else {})}})
+
+
+def turn(call, prompt, name):
+    """One at a time, in the order they came."""
+    while held[0] != name:
+        time.sleep(0.05)
+    queue()
+    try:
+        one_turn(call, prompt)
+    finally:
+        held.pop(0)
+        queue()
+
+
+def one_turn(call, prompt):
+    stop.clear()
+    text = "".join(p.get("text", "") for p in prompt if p.get("type") == "text")
+    pictures = sum(p.get("type") == "image" for p in prompt)
+    keep("person", text=text)
+    said = None
+    try:
+        if (HOME / "signed-out").exists():
+            return send({"id": call, **do_signout(text)})
+        named = [w[3:].strip(".,") for w in text.split() if w.startswith("do:") and w[3:].strip(".,") in DOES]
+        for name in named:
+            said = DOES[name](text)
+            if said:
+                break
+        if not named:
+            first = text.strip().splitlines()[0][:200] if text.strip() else "nothing"
+            say(f"You said: {first}" + (f" With {pictures} picture(s)." if pictures else ""))
+    except Exception as why:  # the protocol still gets its answer
+        said = {"error": {"code": -32603, "message": f"scripted: {why}"}}
+    state["used"] = min(state["used"] + 9000, 195000)
+    if isinstance(said, dict):
+        return send({"id": call, **said})
+    meta = {"totalTokens": state["used"], "modelId": state["model"]}
+    send({"id": call, "result": {"stopReason": said or "end_turn", "_meta": meta}})
+
+
+def options():
+    choice = lambda id, category, now, all: {"id": id, "name": id, "category": category, "type": "select", "currentValue": now, "options": [{"value": v, "name": v.replace("-", " ").capitalize()} for v in all]}
+    efforts = MODELS[state["model"]]
+    return [choice("model", "model", state["model"], MODELS)] + ([choice("effort", "thought_level", state["effort"], efforts)] if efforts else [])
+
+
+def opened():
+    models = {"currentModelId": state["model"], "availableModels": [{"modelId": m, "name": m, "_meta": {"totalContextTokens": 200000}} for m in MODELS]}
+    return {"sessionId": state["session"], "models": models, "modes": {"currentModeId": state["mode"], "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}, "configOptions": options()}
+
+
+def heard(message):
+    call, method, given = message.get("id"), message.get("method"), message.get("params") or {}
+    if method is None:
+        answers[call] = message.get("result") or {}
+        return
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}}, "_meta": {"defaultAuthMethodId": None if (HOME / "signed-out").exists() else "scripted"}}
+    elif method in ("session/new", "session/load", "session/resume"):
+        state["session"] = given.get("sessionId") or str(uuid.uuid4())
+        state["folder"] = given.get("cwd", ".")
+        result = opened()
+    elif method == "session/prompt":
+        name = (given.get("_meta") or {}).get("promptId") or str(uuid.uuid4())
+        held.append(name)
+        if len(held) > 1:
+            queue()
+        threading.Thread(target=turn, args=(call, given["prompt"], name), daemon=True).start()
+        return
+    elif method == "session/cancel":
+        stop.set()
+        return
+    elif method == "session/set_mode":
+        state["mode"] = given["modeId"]
+        update("current_mode_update", currentModeId=state["mode"])
+        result = {}
+    elif method == "session/set_config_option":
+        state["model" if given["configId"] == "model" else "effort"] = given["value"]
+        result = {"configOptions": options()}
+    elif method == "_x.ai/task/kill":
+        command_over(given.get("taskId"), "npm run dev", True)
+        result = {}
+    elif method == "_x.ai/subagent/cancel":
+        agent_over(given.get("subagentId"), "cancelled")
+        result = {}
+    else:
+        return call is not None and send({"id": call, "error": {"code": -32601, "message": "not supported"}})
+    if call is not None:
+        send({"id": call, "result": result})
+
+
+def terminal():
+    kept, here = HOME / "trusted.json", os.path.realpath(".")
+    folders = json.loads(kept.read_text())["folders"] if kept.exists() else []
+    if here not in folders:
+        input(f"Do you trust {here}? Press Enter for yes, Ctrl+C for no. ")
+        HOME.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps({"folders": folders + [here]}))
+        print("Trusted.\n")
+    print(__doc__)
+    input("The scripted agent's terminal. Press Enter to leave. ")
+
+
+if sys.argv[1:2] == ["--version"]:
+    print("scripted 1.0.0")
+elif sys.argv[1:] in (["login"], ["logout"]):
+    if sys.argv[1] == "login":
+        input("Nobody is asked for anything here. Press Enter to sign in. ")
+    signed_out(sys.argv[1] == "logout")
+elif sys.argv[1:] == ["plugin", "list"]:
+    print(json.dumps([{"name": "rf"}]))
+elif sys.argv[1:2] == ["sessions"]:
+    pass
+elif sys.argv[1:] == ["acp"]:
+    for line in sys.stdin:
+        if line.strip():
+            heard(json.loads(line))
+else:
+    terminal()

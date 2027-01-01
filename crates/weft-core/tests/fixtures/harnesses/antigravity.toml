@@ -22,6 +22,7 @@ command = ["acp"]
 request = { command = "CommandLine", about = ["toolSummary"] }   # in a request, the command it asks for, and what is only said of it
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"
+tools = { run_command = "Shell", view_file = "Read", read_file = "Read", write_file = "Write", write_to_file = "Write", replace_file_content = "Edit", list_dir = "List", ask_question = "Question", invoke_subagent = "Subagent" }   # what a person calls the items it names otherwise
 plan_typed = true   # it takes a typed /plan itself: Weft does not set the mode
 delegates = { tool = "invoke_subagent", name = "Role", task = "Prompt" }   # it says nothing more of a subagent: its turn lasts until the subagent is done
 list = { tool = "update_steps", steps = "steps", text = "title" }

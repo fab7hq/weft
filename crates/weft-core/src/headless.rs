@@ -37,6 +37,10 @@ pub struct Headless {
     /// How it says which prompts it holds, beside the protocol.
     #[serde(default)]
     pub queue: Option<Queue>,
+    /// Where a call names its tool, when that is not where the protocol says:
+    /// a JSON pointer into the call.
+    #[serde(default)]
+    pub tool: Option<String>,
     /// What a person calls a tool its protocol names otherwise.
     #[serde(default)]
     pub tools: std::collections::BTreeMap<String, String>,

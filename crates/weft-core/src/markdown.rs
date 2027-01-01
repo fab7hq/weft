@@ -206,6 +206,23 @@ fn read_spans(ev: &[Event], at: &mut usize) -> Vec<Span> {
     out
 }
 
+/// The first line of `text` with words in it, as it reads once drawn: without
+/// the marks around a name or a heading.
+pub fn first_line(text: &str) -> String {
+    let mut line = String::new();
+    for event in Parser::new(text) {
+        match event {
+            Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) | Event::Html(t) => {
+                line.push_str(&t)
+            }
+            Event::SoftBreak | Event::HardBreak => break,
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => break,
+            _ => {}
+        }
+    }
+    line.lines().next().unwrap_or_default().trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +267,23 @@ mod tests {
             "{b:?}"
         );
         assert!(blocks("").is_empty());
+    }
+
+    #[test]
+    fn the_first_line_is_what_a_person_reads() {
+        for (text, line) in [
+            (
+                "Two files call it: `sync.rs` and **push.rs**.\nMore",
+                "Two files call it: sync.rs and push.rs.",
+            ),
+            ("## Found\n\nTwo files", "Found"),
+            ("- one\n- two", "one"),
+            ("```rs\nlet a = 1;\nlet b = 2;\n```", "let a = 1;"),
+            ("a < b && 2 * 3 * 4", "a < b && 2 * 3 * 4"),
+            ("It returns Vec<String> now", "It returns Vec<String> now"),
+            ("", ""),
+        ] {
+            assert_eq!(super::first_line(text), line);
+        }
     }
 }

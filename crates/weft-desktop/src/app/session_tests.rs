@@ -545,6 +545,23 @@ fn the_terminal_stands_in_place_of_the_line_and_the_field() {
     assert!(app.render().find_layer("composer").unwrap().all_text().contains("a draft"));
 }
 
+#[test]
+fn only_what_an_agent_at_work_said_since_it_was_asked_has_its_circle() {
+    let (_tmp, mut app, _wire) = talking(with(json!({"turn": true})));
+    let mut items = vec![
+        json!({"id": "1.0", "kind": "person", "text": "Fix it"}),
+        json!({"id": "2.0", "kind": "agent", "text": "Done."}),
+    ];
+    let mut circled = |items: &Vec<Value>| {
+        let items = serde_json::from_value(json!(items)).unwrap();
+        app.store.conversations.insert((weft(), 7), items);
+        text(&app.render(), "msg claude").contains('●')
+    };
+    assert!(circled(&items));
+    items.push(json!({"id": "3.0", "kind": "person", "text": "Now the docs"}));
+    assert!(!circled(&items));
+}
+
 /// An agent in front whose every name and word is longer than its place.
 pub(crate) fn long_words(app: &mut WeftDesktopApp, wire: &mut Wire, asks: bool) {
     let word = "a-name-with-no-space-in-it-".repeat(12);
@@ -1307,8 +1324,8 @@ fn a_watched_reader_that_closes_goes_back_to_its_evals_page() {
     }
 }
 
-/// The ring picks a step for one message: it stays open for another look, and
-/// the field is as it was after the send.
+/// The ring picks a step for one message and closes; the step then has its
+/// place, and a press on it takes it off. The field is as it was after the send.
 #[test]
 fn a_step_picked_on_the_ring_goes_with_one_message() {
     use weft_core::steps::Step;
@@ -1318,24 +1335,28 @@ fn a_step_picked_on_the_ring_goes_with_one_message() {
         tree.find_layer("step picked").map(Element::all_text)
     };
     assert!(app.render().find_layer("ring").is_none());
-    app.dispatch(act(&app.render(), "steps"));
-    app.dispatch(act(&app.render(), "step plan"));
-    assert_eq!(text(&app.render(), "ring name"), "Plan");
-    assert_eq!(said(&app).as_deref(), Some("Plan"));
-    app.dispatch(act(&app.render(), "step review"));
-    assert_eq!(said(&app).as_deref(), Some("Review"), "another pick is instead of it");
-    app.dispatch(act(&app.render(), "step review"));
-    assert_eq!(said(&app), None, "a second click takes it off");
-    app.dispatch(act(&app.render(), "step plan"));
-
-    // A click beside it closes it, and so does typing: the step stays.
-    app.dispatch(act(&app.render(), "popover backdrop"));
-    assert!(app.render().find_layer("ring").is_none());
-    app.dispatch(act(&app.render(), "steps"));
     app.message_field().set_text("Move the parser");
-    app.typed();
-    assert!(app.render().find_layer("ring").is_none());
-    assert_eq!(said(&app).as_deref(), Some("Plan"));
+    app.dispatch(act(&app.render(), "steps"));
+    app.dispatch(act(&app.render(), "step review"));
+    assert!(app.render().find_layer("ring").is_none(), "one press picks");
+    assert_eq!(said(&app).as_deref(), Some("Review"));
+    assert!(app.render().find_layer("steps").is_none(), "in the ring's place");
+    app.dispatch(act(&app.render(), "step picked"));
+    assert_eq!((app.message_text(), said(&app)), ("Move the parser", None), "the words stay");
+
+    // A click beside the ring closes it with none, and so does typing.
+    for closes in ["popover backdrop", ""] {
+        app.dispatch(act(&app.render(), "steps"));
+        assert!(app.render().find_layer("ring").is_some());
+        match closes {
+            "" => app.typed(),
+            layer => app.dispatch(act(&app.render(), layer)),
+        }
+        assert!(app.render().find_layer("ring").is_none());
+        assert_eq!(said(&app), None);
+    }
+    app.dispatch(act(&app.render(), "steps"));
+    app.dispatch(act(&app.render(), "step plan"));
     assert!(asked(&mut wire).is_empty());
 
     app.dispatch(PaneAct::SendMessage);
@@ -1347,17 +1368,6 @@ fn a_step_picked_on_the_ring_goes_with_one_message() {
     wire.refuse(id, "/goal takes 4000 characters");
     pumped(&mut app, |a| a.acts.failed.is_some());
     assert_eq!((app.message_text(), said(&app).as_deref()), ("Move the parser", Some("Plan")));
-}
-
-#[test]
-fn escape_leaves_the_ring_with_a_normal_message() {
-    use weft_core::steps::Step;
-    let (_tmp, mut app, _wire) = talking(at_rest());
-    does(&mut app, SessionAct::Menu(FootMenu::Ring));
-    does(&mut app, SessionAct::Step(Step::Implement));
-    assert!(app.key("escape"));
-    let tree = app.render();
-    assert!(tree.find_layer("ring").is_none() && tree.find_layer("step picked").is_none());
 }
 
 /// A message sent with a step shows the person's words, and all that was sent

@@ -372,18 +372,6 @@ fn render_project_row(root: &Path, proj: &Project, selected: bool) -> Element {
             .color(palette::MUTED)
             .text("+"),
     );
-    if selected {
-        el = el.child(
-            div()
-                .layer(format!("close {}", proj.name))
-                .role("button")
-                .aria_label(words::word("act.close"))
-                .on_click(TreeAct::CloseProject(root.to_path_buf()))
-                .font_size(13)
-                .color(palette::DIM)
-                .text("⌫"),
-        );
-    }
     el
 }
 

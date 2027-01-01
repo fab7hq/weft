@@ -12,6 +12,7 @@
 # the hardened runtime, for notarizing.
 # WEFT_APP_NAME and WEFT_BUNDLE_ID name another app than Weft
 # (com.getfab7.weft), so it can sit beside it: `bin/reinstall-local`'s.
+# WEFT_APP_ENV has variables the app is opened with, NAME=value, one a line.
 set -eu
 
 built=${1:?usage: bin/bundle <built-dir> <out-dir> <fab7-dir>}
@@ -34,6 +35,11 @@ sed -e "s/VERSION/$version/g" \
     -e "s|<string>Weft</string>|<string>$app_name</string>|" \
     -e "s|<string>com.getfab7.weft</string>|<string>$bundle_id</string>|" \
     "$root/assets/macos/Info.plist" > "$app/Contents/Info.plist"
+if [ -n "${WEFT_APP_ENV:-}" ]; then
+    printf '%s\n' "$WEFT_APP_ENV" > "$app/Contents/Resources/env"
+    cc -O2 -Wall -o "$app/Contents/MacOS/weft-open" "$root/assets/macos/open.c"
+    sed -i '' 's|<string>weft-desktop</string>|<string>weft-open</string>|' "$app/Contents/Info.plist"
+fi
 cp "$root/assets/weft.icns" "$app/Contents/Resources/weft.icns"
 cp "$root/LICENSE" "$root/NOTICE" "$app/Contents/Resources/"
 "$root/bin/fab7-files" "$fab7" "$app/Contents/Resources/fab7"
@@ -49,6 +55,9 @@ for name in weft ringframe; do
 done
 # The app alone may use the microphone, which the hardened runtime refuses
 # without this.
+# shellcheck disable=SC2086
+[ -z "${WEFT_APP_ENV:-}" ] || codesign --force $hardened --timestamp=none \
+    --entitlements "$root/assets/macos/weft.entitlements" -s "$identity" "$app/Contents/MacOS/weft-desktop"
 # shellcheck disable=SC2086
 codesign --force $hardened --timestamp=none --entitlements "$root/assets/macos/weft.entitlements" \
     -s "$identity" "$app"

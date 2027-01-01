@@ -12,13 +12,12 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use weft_core::site;
 
-/// Fab7's public key for assertions, built in: rotating it is a Weft
-/// release (account.md §7). The private half is the account service's.
-pub const FAB7_KEY: &str = "Wv894MwG4Iu2RQmFq0oo43N32BK5PykMJ2FBmiOQt2g";
-
+/// The site's public key for assertions, built in: rotating it is a Weft
+/// release.
 pub fn fab7_key() -> VerifyingKey {
-    key(FAB7_KEY).expect("the built-in key is a key")
+    key(site::KEY).expect("the built-in key is a key")
 }
 
 /// A base64url Ed25519 public key.
@@ -273,7 +272,7 @@ mod tests {
         forged.insert(3, 'x');
         assert!(check(&key, &forged, 1000, "m_1", 42).is_err(), "changed after signing");
         assert!(check(&key, "nonsense", 1000, "m_1", 42).is_err());
-        assert!(super::key(FAB7_KEY).is_some(), "the built-in key reads");
+        assert!(super::key(site::KEY).is_some(), "the built-in key reads");
     }
 
     #[test]

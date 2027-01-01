@@ -7,12 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use weft_core::site;
 
 use crate::store::Machine;
 
-/// The Fab7 Weft GitHub App's client id: public, built in (account.md §3).
-pub const CLIENT_ID: &str = "Iv23liun7wYzjax5d6p3";
-pub const SERVICE: &str = "https://weft.getfab7.com";
 pub const GITHUB: &str = "https://github.com";
 
 /// The longest a device-flow sign-in is waited for.
@@ -47,7 +45,7 @@ pub enum SignIn {
 
 impl Account {
     pub fn new() -> Self {
-        Self::at(SERVICE, GITHUB)
+        Self::at(site::ORIGIN, GITHUB)
     }
 
     /// The service and GitHub at other addresses: a test's.
@@ -81,8 +79,10 @@ impl Account {
         cancelled: &AtomicBool,
         told: &mut impl FnMut(SignIn),
     ) -> Result<Machine, String> {
-        let (status, code) =
-            self.form(&format!("{}/login/device/code", self.github), &[("client_id", CLIENT_ID)])?;
+        let (status, code) = self.form(
+            &format!("{}/login/device/code", self.github),
+            &[("client_id", site::GITHUB_CLIENT)],
+        )?;
         let device_code =
             code["device_code"].as_str().filter(|_| status == 200).ok_or_else(|| {
                 format!(
@@ -109,7 +109,7 @@ impl Account {
             let (_, said) = self.form(
                 &format!("{}/login/oauth/access_token", self.github),
                 &[
-                    ("client_id", CLIENT_ID),
+                    ("client_id", site::GITHUB_CLIENT),
                     ("device_code", device_code),
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ],

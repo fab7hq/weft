@@ -8,6 +8,8 @@
 #   ./bin/reinstall-local --plugin --force   the plugins taken out first
 #   ./bin/reinstall-local --release          use the released Weft again, Weft
 #                                            Local's plugins taken out
+#   ./bin/reinstall-local --dev              build Weft Dev beside them, to try
+#                                            a change with no agent disturbed
 #
 # Weft Local is its own app, built here into ~/.fab7/weft-local: on macOS
 # "Weft Local.app", com.getfab7.weft.local, linked from Applications beside
@@ -26,6 +28,14 @@
 # same version, or a plugin added from a release, needs --force: the plugin,
 # its marketplace and its cache are taken out, then added back. A running
 # session keeps the skills it started with.
+#
+# Weft Dev ("Weft Dev.app", com.getfab7.weft.dev) is apart from both: its home
+# is ~/.fab7/weft-dev/home, with its own daemon, socket and programs, so making
+# it again ends only what runs in it. It finds none of this computer's
+# harnesses; its agent is the scripted one in checks/. `~/.fab7/weft-dev/run
+# <program> ...` runs a program as it does. Its site is named in
+# ~/.fab7/weft-dev/site.env, as WEFT_SITE, WEFT_SITE_GITHUB and WEFT_SITE_KEY
+# (crates/weft-core/src/site.rs); without that file it has none.
 #
 # FAB7_DIR overrides where the fab7 checkout is (default: ../fab7).
 # WEFT_BIN_DIR overrides where the binaries are linked (default:
@@ -117,13 +127,14 @@ install_files() {
 }
 
 usage() {
-    sed -n '6,10p' "$0" | sed 's/^# *//' >&2
+    sed -n '6,12p' "$0" | sed 's/^# *//' >&2
     exit 2
 }
 mode=local plugin=false force=false
 for arg in "$@"; do
     case $arg in
     --release) mode=release ;;
+    --dev) mode=dev ;;
     --plugin) plugin=true ;;
     --force) force=true ;;
     *) usage ;;
@@ -132,6 +143,10 @@ done
 if $force && ! $plugin; then usage; fi
 if $plugin && [ $mode = release ]; then
     echo "The released Weft's plugins are set up from its desktop app." >&2
+    exit 2
+fi
+if $plugin && [ $mode = dev ]; then
+    echo "Weft Dev runs no harness of this computer's, so it has no plugin to set up." >&2
     exit 2
 fi
 
@@ -229,6 +244,67 @@ plugins() {
     done
     printf '  plugin  restart a running harness session to load it\n'
 }
+
+# Weft Dev: built for its own site into a target folder of its own, so neither
+# build undoes the other's, then installed with HOME its own.
+if [ $mode = dev ]; then
+    $darwin || { echo "Weft Dev is made on macOS alone." >&2; exit 1; }
+    [ -n "$fab7" ] && [ -d "$fab7/products" ] || {
+        printf 'No fab7 checkout at %s: set FAB7_DIR if it lives somewhere else.\n' "${fab7:-../fab7}" >&2
+        exit 1
+    }
+    dev="$HOME/.fab7/weft-dev" name="Weft Dev"
+    mkdir -p "$dev/home/.local/bin" "$dev/socket"
+    WEFT_SITE=https://weft-dev.invalid WEFT_SITE_GITHUB=none WEFT_SITE_KEY=
+    # shellcheck source=/dev/null
+    [ ! -f "$dev/site.env" ] || . "$dev/site.env"
+    export WEFT_SITE WEFT_SITE_GITHUB
+    if [ -n "$WEFT_SITE_KEY" ]; then export WEFT_SITE_KEY; else unset WEFT_SITE_KEY; fi
+    printf 'Building from %s, for %s\n' "$root" "$WEFT_SITE"
+    ( cd "$root" && cargo build --release --locked --target-dir target/dev --bin weft --bin ringframe --bin weft-desktop )
+    path="$dev/home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$dev/tools"
+    # SHELL is none that answers: the login shell's PATH has the harnesses.
+    cat >"$dev/run.new" <<EOF
+#!/bin/sh
+exec /usr/bin/env -i HOME="$dev/home" XDG_RUNTIME_DIR="$dev/socket" SHELL=/usr/bin/false PATH="$path" \\
+    USER="$(id -un)" LANG=en_US.UTF-8 TMPDIR="\${TMPDIR:-/tmp}" TERM="\${TERM:-xterm-256color}" "\$@"
+EOF
+    chmod 755 "$dev/run.new"
+    mv -f "$dev/run.new" "$dev/run"
+    identity=$(local_identity)
+    rm -rf "$dev/app.new"
+    mkdir -p "$dev/app.new"
+    WEFT_APP_NAME="$name" WEFT_BUNDLE_ID=com.getfab7.weft.dev WEFT_SIGN_IDENTITY="$identity" \
+        WEFT_APP_ENV="HOME=$dev/home
+XDG_RUNTIME_DIR=$dev/socket
+SHELL=/usr/bin/false
+PATH=$path" \
+        "$root/bin/bundle" "$root/target/dev/release" "$dev/app.new" "$fab7" >/dev/null
+    [ ! -x "$dev/home/.local/bin/weft" ] || "$dev/run" weft stop | sed 's/^weft: /  weft    /'
+    # Its window, by the path it runs from, which no other Weft has.
+    pkill -f "^$dev/app/$name.app/Contents/MacOS/weft-desktop" || true
+    rm -rf "$dev/app"
+    mv "$dev/app.new" "$dev/app"
+    # The tunnels are the person's programs, and the one thing it takes of them.
+    rm -rf "$dev/tools"
+    mkdir -p "$dev/tools"
+    for tool in cloudflared; do
+        found=$(command -v "$tool" || true)
+        [ -z "$found" ] || ln -s "$found" "$dev/tools/$tool"
+    done
+    HOME="$dev/home" bin_dir="$dev/home/.local/bin"
+    export HOME
+    link "$dev/app/$name.app/Contents/MacOS/weft" "$bin_dir/weft"
+    link "$dev/app/$name.app/Contents/MacOS/ringframe" "$bin_dir/ringframe"
+    link "$root/checks/scripted-agent" "$bin_dir/scripted-agent"
+    [ -L "$apps/$name.app" ] || [ ! -e "$apps/$name.app" ] || { printf '%s is not a link; left alone\n' "$apps/$name.app" >&2; exit 1; }
+    ln -sfh "$dev/app/$name.app" "$apps/$name.app"
+    install_files "$dev/app/$name.app/Contents/Resources/fab7"
+    cp "$root/checks/scripted.toml" "$HOME/.fab7/weft/harnesses/scripted.toml"
+    nohup "$dev/run" weft --serve </dev/null >/dev/null 2>&1 &
+    printf '  weft    started its daemon; open %s\n' "$name"
+    exit 0
+fi
 
 case $mode in
 release)

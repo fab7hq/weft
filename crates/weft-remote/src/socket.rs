@@ -17,7 +17,7 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 /// The one page a device may connect from.
-pub const ORIGIN: &str = "https://weft.getfab7.com";
+pub use weft_core::site::ORIGIN;
 /// The largest message a device may send.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// The most messages a device may send in a second.

@@ -10,14 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClipboardEntry, ClipboardItem,
-    Context, CursorStyle, Div, ElementId, EntityInputHandler, ExternalPaths, FocusHandle,
-    Focusable, FollowMode, FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, Render, Rgba, Role, ScrollHandle, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, SystemNotification, UTF16Selection,
-    WeakEntity, Window, WindowBounds as GpuiWindowBounds, WindowId, WindowOptions, div as gpui_div,
-    point, prelude::*, px, relative, rgba, size,
+    AccessibleAction, Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClipboardEntry,
+    ClipboardItem, Context, CursorStyle, Div, ElementId, EntityInputHandler, ExternalPaths,
+    FocusHandle, Focusable, FollowMode, FontWeight, IntoElement, KeyDownEvent, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathPromptOptions, Pixels, Point, Render, Rgba, Role, ScrollHandle, ScrollWheelEvent,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, SystemNotification,
+    UTF16Selection, WeakEntity, Window, WindowBounds as GpuiWindowBounds, WindowId, WindowOptions,
+    div as gpui_div, point, prelude::*, px, relative, rgba, size,
 };
 use anyhow::Result;
 use weft_core::state::WindowBounds;
@@ -113,6 +113,13 @@ struct GpuiDesktopView {
     output_only: bool,
     /// This draw builds the tree from the app again.
     rebuilding: Cell<bool>,
+    /// Something reads the window by its names, as a screen reader does. Every
+    /// part is then drawn on every draw: one drawn as it was says no names, and
+    /// what it holds would be gone for the reader.
+    read_aloud: Cell<bool>,
+    /// A test has no screen reader to connect.
+    #[cfg(test)]
+    reader: bool,
     /// How many times the tree was built from the app, for a test.
     builds: usize,
     /// Each pane's terminal, a view of its own.
@@ -232,6 +239,9 @@ impl GpuiDesktopView {
             stale: true,
             output_only: false,
             rebuilding: Cell::new(true),
+            read_aloud: Cell::new(false),
+            #[cfg(test)]
+            reader: false,
             builds: 0,
             terminals: RefCell::default(),
             parts: RefCell::default(),
@@ -512,6 +522,16 @@ impl EntityInputHandler for GpuiDesktopView {
     }
 }
 
+impl GpuiDesktopView {
+    fn is_read_aloud(&self, window: &Window) -> bool {
+        #[cfg(test)]
+        if self.reader {
+            return true;
+        }
+        window.is_a11y_active()
+    }
+}
+
 impl Render for GpuiDesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use weft_core::state::Appearance;
@@ -555,6 +575,7 @@ impl Render for GpuiDesktopView {
             *self.kept.borrow_mut() = Default::default();
         }
         self.rebuilding.set(rebuild);
+        self.read_aloud.set(self.is_read_aloud(window));
         let root_text = InheritedText {
             color: parse_color(palette::TEXT),
             font_size: 13.0,

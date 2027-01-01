@@ -367,7 +367,13 @@ fn on(props: &SheetProps, view: &Value) -> Stage {
         div().font_mono().font_size(12).color(palette::MUTED).text(tunnel)
     };
     let mut body = vec![
-        note(fill("desktop.remote.open_at", &[("login", &s("login"))]), palette::TEXT),
+        note(
+            fill(
+                "desktop.remote.open_at",
+                &[("site", weft_core::site::name()), ("login", &s("login"))],
+            ),
+            palette::TEXT,
+        ),
         tunnel,
     ];
     body.extend(tunnel_said(view));

@@ -270,6 +270,10 @@ fn in_turbo_what_an_agent_asks_to_do_is_allowed_at_once() {
     let (lead, _) = d.asked("XASK");
     assert_eq!(d.step_is("reported")["reply"], "allowed");
     assert_eq!(d.cards("asks_you"), [] as [Value; 0]);
+    // One turn at a time: the report, which its words allow too, goes first.
+    d.wait_for("the lead has the report", |d| {
+        d.prompts(lead as u64).len() == 2 && d.session_of(lead)["turn"] == false
+    });
     // A plan is the person's to approve.
     d.session(
         lead as u64,

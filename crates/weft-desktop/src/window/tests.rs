@@ -178,6 +178,32 @@ fn a_panes_output_draws_its_terminal_and_not_the_window() {
     });
 }
 
+/// A part drawn as it was says no names, so with a screen reader connected
+/// every part is drawn each time, in the same place.
+#[test]
+fn a_screen_reader_is_told_every_part_on_every_draw() {
+    windowed(|cx| {
+        let (_tmp, _shared, view, _wire, cx) = opened_view(cx);
+        let each = |cx: &mut VisualTestContext| {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            view.read_with(cx, |v, cx| {
+                let parts = v.parts.borrow();
+                parts.iter().map(|(k, p)| (k.clone(), p.read(cx).drawn)).collect::<HashMap<_, _>>()
+            })
+        };
+        each(cx);
+        let (before, after) = (each(cx), each(cx));
+        assert_eq!(before, after, "with no reader, what did not change is not drawn again");
+        view.update(cx, |v, _| v.reader = true);
+        let (before, after) = (each(cx), each(cx));
+        assert!(!before.is_empty());
+        for (part, drawn) in &before {
+            assert!(after[part] > *drawn, "{part} is told again");
+        }
+    });
+}
+
 fn message(shared: &Arc<Mutex<SharedState>>) -> String {
     shared.lock().unwrap().app.message_field().text().to_string()
 }
@@ -218,6 +244,31 @@ fn tab_types_nothing_into_the_message_field() {
         cx.simulate_input("run the");
         cx.simulate_keystrokes("tab");
         assert_eq!(message(&shared), "run the");
+    });
+}
+
+/// Escape in the message takes the step picked for it off, and the person goes
+/// on with the words they had.
+#[test]
+fn escape_takes_the_step_off_and_keeps_the_words() {
+    use crate::action::{PaneAct, SessionAct};
+    windowed(|cx| {
+        let (_tmp, shared, cx) = opened(cx);
+        cx.simulate_input("Plan the");
+        let picked = |shared: &Arc<Mutex<SharedState>>| {
+            shared.lock().unwrap().app.render().find_layer("step picked").is_some()
+        };
+        {
+            let app = &mut shared.lock().unwrap().app;
+            let (project, pane) = app.front().unwrap();
+            let act = SessionAct::Step(Some(weft_core::steps::Step::Plan));
+            app.dispatch(PaneAct::Session { project, pane, act });
+        }
+        assert!(picked(&shared));
+        cx.simulate_keystrokes("escape");
+        assert!(!picked(&shared));
+        cx.simulate_input(" refresh");
+        assert_eq!(message(&shared), "Plan the refresh");
     });
 }
 

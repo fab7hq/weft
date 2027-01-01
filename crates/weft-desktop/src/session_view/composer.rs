@@ -66,8 +66,10 @@ pub(super) fn composer(f: &Foot) -> Element {
         .shrink_0()
         .flex_row()
         .items_center()
-        .child(ring_key(f, asks))
-        .children(f.step.map(step_picked))
+        .child(match f.step {
+            Some(step) => step_picked(f, step, asks),
+            None => ring_key(f, asks),
+        })
         .child(add_key(asks));
     let row = div().self_stretch().flex_row().items_center().gap(4).child(left);
     // A draft stays in the field: why it cannot go is said beside the button.
@@ -208,20 +210,59 @@ fn ring_key(f: &Foot, asks: bool) -> Element {
         .flex_row()
         .items_center()
         .justify_center()
-        .child(if open { icon(Icon::Close, palette::MUTED) } else { small_ring(f.step) });
+        .child(if open { icon(Icon::Close, palette::MUTED) } else { small_ring() });
     off_unless(el, (!asks).then(|| f.does(SessionAct::Menu(FootMenu::Ring))))
 }
 
-/// The step picked for the message, by name.
-fn step_picked(s: Step) -> Element {
-    div()
-        .layer("step picked")
+/// The step picked for the message, in the ring's place: a press takes it off,
+/// and under the pointer it says so.
+fn step_picked(f: &Foot, step: Step, asks: bool) -> Element {
+    let colour = step_colour(step);
+    let over = || div().style("position", "absolute").style("left", "0px").style("top", "0px");
+    let tint = over()
+        .style("width", "100%")
+        .style("height", "100%")
+        .style("border-radius", format!("{}px", palette::RADIUS_CONTROL))
+        .bg(colour)
+        .style("opacity", "0.18");
+    let sign = div()
+        .style("position", "relative")
+        .w(16)
+        .h(16)
         .shrink_0()
-        .style("padding", "0 6px 0 2px")
+        .child(over().w(16).h(16).off_point().child(step_sign(step)))
+        .child(over().w(16).h(16).on_point().child(icon(Icon::Close, colour)));
+    let el = div()
+        .layer("step picked")
+        .role("button")
+        .aria_label(fill("steps.off", &[("step", step.name())]))
+        .points()
+        .style("position", "relative")
+        .h(30)
+        .shrink_0()
+        .style("padding", "0 12px 0 9px")
+        .style("margin", "0 2px")
+        .flex_row()
+        .items_center()
+        .gap(7)
         .font_size(13)
         .font_weight(500)
-        .color(step_colour(s))
-        .text(s.name())
+        .color(colour)
+        .child(tint)
+        .child(sign)
+        .child(div().text(step.name()));
+    off_unless(el, (!asks).then(|| f.does(SessionAct::Step(None))))
+}
+
+/// A step's sign, in its colour.
+fn step_sign(step: Step) -> Element {
+    let (ink, sign) = (step_colour(step), SIGNS[place(step)]);
+    svg_el(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="{ink}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">{sign}</svg>"#
+    ))
+    .w(16)
+    .h(16)
+    .shrink_0()
 }
 
 /// The button that adds a file.
@@ -375,17 +416,20 @@ pub(super) fn point(c: f32, r: f32, degrees: f32) -> String {
     format!("{:.2} {:.2}", c + r * cos, c + r * sin)
 }
 
-/// The ring as its button has it: four arcs, the one picked in its colour.
-pub(super) fn small_ring(picked: Option<Step>) -> Element {
-    let arcs = STEPS.iter().enumerate().map(|(i, step)| {
+/// What each step is known by, in `STEPS`' order.
+const SIGNS: [&str; 4] = [
+    r#"<path d="M8 1.8a4.3 4.3 0 0 0-2.4 7.9V11h4.800V9.7A4.3 4.3 0 0 0 8 1.8zM6.2 13.6h3.6"/>"#,
+    r#"<path d="M3 4h1M3 8h1M3 12h1M6.5 4H13M6.5 8H13M6.5 12H10.5"/>"#,
+    r#"<path d="M1.5 8c2.2-2.6 4.3-3.6 6.5-3.6S12.3 5.4 14.5 8c-2.2 2.6-4.3 3.6-6.5 3.6S3.7 10.600 1.5 8zM5.5 8h5"/>"#,
+    r#"<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L13.7 13.7"/>"#,
+];
+
+/// The ring as its button has it: four arcs.
+pub(super) fn small_ring() -> Element {
+    let arcs = (0..STEPS.len()).map(|i| {
         let turn = 90.0 * i as f32;
         let (from, to) = (point(11.0, 7.6, turn - 122.0), point(11.0, 7.6, turn - 58.0));
-        let (ink, faint) = match picked {
-            Some(p) if p == *step => (step_colour(p), "1"),
-            Some(_) => (palette::MUTED, ".4"),
-            None => (palette::MUTED, "1"),
-        };
-        format!(r#"<path d="M{from}A7.6 7.6 0 0 1 {to}" stroke="{ink}" stroke-opacity="{faint}"/>"#)
+        format!(r#"<path d="M{from}A7.6 7.6 0 0 1 {to}" stroke="{}"/>"#, palette::MUTED)
     });
     let arcs: String = arcs.collect();
     svg_el(format!(
@@ -396,15 +440,9 @@ pub(super) fn small_ring(picked: Option<Step>) -> Element {
     .shrink_0()
 }
 
-/// The ring over the field's button: a part for each step with its sign, and
-/// the name of the one picked in its middle.
+/// The ring over the field's button: a part for each step with its sign. A
+/// press picks it and closes the ring.
 pub(super) fn ring(f: &Foot) -> Element {
-    const SIGNS: [&str; 4] = [
-        r#"<path d="M8 1.8a4.3 4.3 0 0 0-2.4 7.9V11h4.800V9.7A4.3 4.3 0 0 0 8 1.8zM6.2 13.6h3.6"/>"#,
-        r#"<path d="M3 4h1M3 8h1M3 12h1M6.5 4H13M6.5 8H13M6.5 12H10.5"/>"#,
-        r#"<path d="M1.5 8c2.2-2.6 4.3-3.6 6.5-3.6S12.3 5.4 14.5 8c-2.2 2.6-4.3 3.6-6.5 3.6S3.7 10.600 1.5 8zM5.5 8h5"/>"#,
-        r#"<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L13.7 13.7"/>"#,
-    ];
     let part = |(i, step): (usize, &Step)| {
         let (from, to) = (90.0 * i as f32 - 135.0, 90.0 * i as f32 - 45.0);
         // Between two parts, as wide at their inner edge as at their outer.
@@ -420,13 +458,9 @@ pub(super) fn ring(f: &Foot) -> Element {
         let turn = (from + 45.0).to_radians();
         let (x, y) = (73.0 + 59.0 * turn.cos(), 73.0 + 59.0 * turn.sin());
         let colour = step_colour(*step);
-        let (fill, ink) = match f.step == Some(*step) {
-            true => ("1", palette::CANVAS),
-            false => (".13", colour),
-        };
         let sign = SIGNS[i];
         format!(
-            r#"<path d="{edge}" fill="{colour}" fill-opacity="{fill}"/><g transform="translate({x:.1} {y:.1}) scale(1.125)" stroke="{ink}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">{sign}</g>"#
+            r#"<path d="{edge}" fill="{colour}" fill-opacity=".13"/><g transform="translate({x:.1} {y:.1}) scale(1.125)" stroke="{colour}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">{sign}</g>"#
         )
     };
     let parts: String = STEPS.iter().enumerate().map(part).collect();
@@ -442,29 +476,14 @@ pub(super) fn ring(f: &Foot) -> Element {
     let keys = STEPS.iter().zip(AT).map(|(step, [x, y, w, h])| {
         div()
             .layer(format!("step {}", step.id()))
-            .role("menuitemradio")
+            .role("button")
             .aria_label(step.name())
-            .aria_selected(f.step == Some(*step))
-            .on_click(f.does(SessionAct::Step(*step)))
+            .on_click(f.does(SessionAct::Step(Some(*step))))
             .style("position", "absolute")
             .style("left", format!("{x}px"))
             .style("top", format!("{y}px"))
             .w(w)
             .h(h)
-    });
-    let name = f.step.map(|s| {
-        div()
-            .layer("ring name")
-            .style("position", "absolute")
-            .style("left", "41px")
-            .style("top", "73px")
-            .w(82)
-            .flex_row()
-            .justify_center()
-            .font_size(12)
-            .font_weight(500)
-            .style("line-height", "18px")
-            .text(s.name())
     });
     div()
         .style("position", "absolute")
@@ -480,7 +499,6 @@ pub(super) fn ring(f: &Foot) -> Element {
                 .w(164)
                 .h(164)
                 .child(drawn)
-                .children(name)
                 .children(keys),
         )
 }

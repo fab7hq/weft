@@ -39,6 +39,13 @@ impl Base<'_> {
     }
 }
 
+/// What a step is about, as a person reads it: a path inside `folder` from
+/// there on.
+pub fn short(arg: &str, folder: &Path) -> String {
+    let inside = Path::new(arg).strip_prefix(folder).ok().filter(|p| !p.as_os_str().is_empty());
+    inside.map_or_else(|| arg.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// A file's kind, its first bytes looked at when it says it is text.
 fn kind_on_disk(file: &Path) -> Option<FileKind> {
     let kind = kind_named(&file.to_string_lossy())?;
@@ -60,10 +67,12 @@ fn millis(meta: &std::fs::Metadata) -> i64 {
 /// The paths each agent message names, found on the disk, as its refs, each
 /// once per item; a path that is no regular file gives none. A file that was
 /// sent is told as it is now, or as no longer there. Every file found
-/// joins `seen`, the files the pane's devices may open.
+/// joins `seen`, the files the pane's devices may open. A step's own path is
+/// told from the project on.
 pub fn refs(items: &mut [Item], base: &Base, seen: &mut HashSet<PathBuf>) {
     let mut looked: HashMap<String, Option<(PathBuf, Ref)>> = HashMap::new();
     for item in items {
+        item.arg = item.arg.take().map(|arg| short(&arg, base.root));
         for sent in &mut item.files {
             sent.now = base.locate(&sent.path).and_then(|file| {
                 let meta = std::fs::metadata(&file).ok()?;
@@ -224,6 +233,20 @@ mod tests {
         assert_eq!(items[0].files[1].now, None);
         assert_eq!(seen.len(), 1);
         assert!(located(&base, &seen, &there.to_string_lossy()).is_some(), "a device may open it");
+    }
+
+    #[test]
+    fn a_step_names_a_file_of_the_project_from_the_project_on() {
+        let (_t, root, outside, home) = places();
+        let base = Base { root: &root, home: Some(&home) };
+        let step = |arg: String| Item { arg: Some(arg), ..item(&[]) };
+        let of = |f: PathBuf| f.to_string_lossy().into_owned();
+        let (inside, beside) = (root.join("src/q3.py"), of(outside.join("board.pdf")));
+        let run = format!("cat {}", of(inside.clone()));
+        let mut items = [of(inside), beside.clone(), run.clone(), of(root.clone())].map(step);
+        refs(&mut items, &base, &mut HashSet::new());
+        let told: Vec<_> = items.iter().map(|i| i.arg.as_deref().unwrap()).collect();
+        assert_eq!(told, ["src/q3.py", &beside, &run, &of(root)], "a command is left as it is");
     }
 
     #[test]

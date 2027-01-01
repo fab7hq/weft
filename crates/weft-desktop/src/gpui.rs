@@ -166,8 +166,13 @@ pub struct Element {
     /// It acts as the pointer is let go where it was pressed, so its words
     /// can be dragged over.
     pub on_release: bool,
-    /// Drawn only while the pointer is on the conversation's block it is in.
+    /// Drawn only while the pointer is on the conversation's block it is in,
+    /// or on the nearest box around it that `points`.
     pub on_point: bool,
+    /// Drawn but while the pointer is there.
+    pub off_point: bool,
+    /// What is inside shows or hides while the pointer is on it.
+    pub points: bool,
     /// Rich text: how each range of `text` is styled.
     pub runs: Vec<(std::ops::Range<usize>, Run)>,
     pub children: Vec<Element>,
@@ -216,6 +221,8 @@ pub fn div() -> Element {
         marked: false,
         on_release: false,
         on_point: false,
+        off_point: false,
+        points: false,
         runs: Vec::new(),
         children: Vec::new(),
     }
@@ -350,6 +357,13 @@ impl Element {
     /// else, says that name under the pointer.
     pub fn is_sign(&self) -> bool {
         self.aria_label.is_some() && self.role.as_deref().is_none_or(|r| r == "button")
+    }
+
+    /// What a screen reader calls it: its name, or for something to press
+    /// without one, the words on it.
+    pub fn said(&self) -> Option<String> {
+        let words = || Some(self.all_text()).filter(|t| !t.trim().is_empty());
+        self.aria_label.clone().or_else(|| self.action.as_ref().and_then(|_| words()))
     }
 
     pub fn layer(mut self, name: impl Into<String>) -> Self {
@@ -553,9 +567,22 @@ impl Element {
         self.on_click(action)
     }
 
-    /// Drawn only while the pointer is on the conversation's block it is in.
+    /// Drawn only while the pointer is on the conversation's block it is in,
+    /// or on the nearest box around it that `points`.
     pub fn on_point(mut self) -> Self {
         self.on_point = true;
+        self
+    }
+
+    /// Drawn but while the pointer is there.
+    pub fn off_point(mut self) -> Self {
+        self.off_point = true;
+        self
+    }
+
+    /// What is inside shows or hides while the pointer is on it.
+    pub fn points(mut self) -> Self {
+        self.points = true;
         self
     }
 
@@ -656,6 +683,12 @@ mod tests {
     #[test]
     fn only_a_sign_says_its_name_under_the_pointer() {
         use crate::gpui::div;
+        let resume = || div().role("button").child(div().text("Resume"));
+        let press = || crate::action::WindowAct::ClosePopovers;
+        assert_eq!(resume().on_click(press()).said().as_deref(), Some("Resume"));
+        assert_eq!(resume().said(), None, "nothing to press");
+        let named = resume().aria_label("Resume claude").on_click(press());
+        assert_eq!(named.said().as_deref(), Some("Resume claude"));
         assert!(div().role("button").aria_label("Menu").is_sign());
         assert!(div().aria_label("Weft").is_sign());
         assert!(!div().role("radiogroup").aria_label("Appearance").is_sign());

@@ -1940,6 +1940,37 @@ fn what_an_eval_would_read_is_the_sessions_own_work() {
     assert_eq!(read["review"]["unattributed"], json!([]));
 }
 
+/// Its turn is over with its process, and so is a subagent that works past it.
+#[test]
+fn nothing_of_an_agent_ended_at_work_is_left_at_work() {
+    for (asked, turn) in [("think", true), ("delegate it", false)] {
+        let mut b = Bench::new(true);
+        b.git();
+        b.start(None);
+        b.until("headless", Some(false));
+        b.edit();
+        std::fs::write(b.dir.path().join("tool"), "").unwrap();
+        b.say(asked);
+        let at_work = |s: &Value| s["doing"]["kind"] == "tool" || s["running"] != json!([]);
+        while !at_work(&b.state) || b.state["turn"] != json!(turn) {
+            b.next();
+        }
+        b.verb(SessionVerb::End).unwrap();
+        while b.state["runs"] != "ended" {
+            b.next();
+        }
+        // Said as ended, its process may still be ending.
+        let until = Instant::now() + Duration::from_secs(10);
+        while b.review()["works"] != json!(false) {
+            assert!(Instant::now() < until, "{asked}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        b.verb(SessionVerb::Resume).unwrap();
+        b.until("headless", Some(false));
+        assert_eq!(b.line(|l| l["is"] != "works")["is"], json!("check"), "{asked}");
+    }
+}
+
 #[test]
 fn an_eval_offers_the_line_that_skips_the_sessions_own_data() {
     let mut b = Bench::new(true);

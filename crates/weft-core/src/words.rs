@@ -537,6 +537,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("message.delete", "Delete"),
     ("steps.title", "Steps"),
     ("steps.close", "Close steps"),
+    ("steps.off", "{step}: take it off"),
     ("steps.rules_head", "Rules"),
     ("steps.rule", "Rule"),
     ("steps.command", "Command"),
@@ -1100,7 +1101,7 @@ pub const WORDS: &[(&str, &str)] = &[
         "Sign in with GitHub to use this machine from another device.",
     ),
     ("desktop.remote.sign_in", "Sign in"),
-    ("desktop.remote.open_at", "Open weft.getfab7.com, signed in as {login}."),
+    ("desktop.remote.open_at", "Open {site}, signed in as {login}."),
     ("desktop.remote.tunnel_up", "Tunnel up · {address}"),
     ("desktop.remote.tunnel_starting", "Tunnel starting"),
     (

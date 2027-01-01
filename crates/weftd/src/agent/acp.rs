@@ -348,8 +348,9 @@ impl Acp {
     /// A call that starts a subagent.
     fn delegates(&mut self, update: &Value) -> Vec<Event> {
         let how = self.how.delegates.as_ref();
-        let starts =
-            |how: &&Delegates| update["sessionUpdate"] == "tool_call" && tool(update) == how.tool;
+        let starts = |how: &&Delegates| {
+            update["sessionUpdate"] == "tool_call" && self.tool(update) == how.tool
+        };
         let Some(how) = how.filter(starts) else { return Vec::new() };
         let (id, input) = (text(&update["toolCallId"]), &update["rawInput"]);
         self.delegated.push((id.clone(), None));
@@ -383,7 +384,7 @@ impl Acp {
     fn listed(&self, update: &Value) -> Option<Event> {
         let (steps, words) = match (update["sessionUpdate"].as_str()?, &self.how.list) {
             ("plan", _) => (&update["entries"], "content"),
-            ("tool_call", Some(how)) if tool(update) == how.tool => {
+            ("tool_call", Some(how)) if self.tool(update) == how.tool => {
                 (&update["rawInput"][&how.steps], how.text.as_str())
             }
             _ => return None,
@@ -497,6 +498,13 @@ impl Acp {
         Some(Event::Began(command))
     }
 
+    /// What a call's tool is called: where the harness says it beside the
+    /// protocol, whose title may be any words.
+    fn tool(&self, update: &Value) -> String {
+        let own = self.how.tool.as_ref().and_then(|at| update.pointer(at));
+        text(own.or(update.get("name")).unwrap_or(&update["title"]))
+    }
+
     /// A turn the harness began itself is over. One of a prompt ends with that
     /// prompt's answer.
     fn own_turn(&self, message: &Value) -> Option<Event> {
@@ -508,12 +516,7 @@ impl Acp {
     }
 }
 
-/// What a call's tool is called.
-fn tool(update: &Value) -> String {
-    text(update.get("name").unwrap_or(&update["title"]))
-}
-
-fn update(update: &Value, child: Option<String>) -> Option<Event> {
+fn update(update: &Value, tool: String, child: Option<String>) -> Option<Event> {
     let id = || text(&update["toolCallId"]);
     match update["sessionUpdate"].as_str()? {
         "agent_message_chunk" => {
@@ -529,7 +532,7 @@ fn update(update: &Value, child: Option<String>) -> Option<Event> {
         }
         "tool_call" => Some(Event::Tool {
             id: id(),
-            name: tool(update),
+            name: tool,
             input: update["rawInput"].clone(),
             child,
             since: None,
@@ -664,10 +667,11 @@ impl Protocol for Acp {
                     }
                     _ => {
                         self.prints(&params["update"]);
+                        let tool = self.tool(&params["update"]);
                         let own = child.is_none();
                         let child = child.map(|c| self.known(c));
                         let mut events: Vec<_> =
-                            update(&params["update"], child).into_iter().collect();
+                            update(&params["update"], tool, child).into_iter().collect();
                         if own {
                             let works = |e: &Event| {
                                 matches!(

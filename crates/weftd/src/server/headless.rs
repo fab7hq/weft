@@ -390,6 +390,7 @@ impl Session {
 
     /// Its process ended as Weft ended it: what was to come next comes.
     fn agent_freed(&mut self, at: usize, pane: u32) {
+        self.own_gone(at, pane);
         let Some(a) = self.agent(at, pane) else { return };
         match a.runs {
             Runs::Handing(Next::Headless) => self.go(at, pane),

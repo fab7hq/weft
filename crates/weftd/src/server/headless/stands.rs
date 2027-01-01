@@ -277,8 +277,7 @@ impl Agent {
                 Some((Doing::Writing { since }, None))
             }
             Event::Tool { id, name, input, child: None, since } => {
-                let tool = self.how.tools.get(name).cloned().unwrap_or_else(|| name.clone());
-                let arg = first_line(input, &self.how.request);
+                let (tool, arg) = called(&self.how, &self.folder, name, input);
                 let since = since.map_or(now, |s| s as i64);
                 Some((Doing::Tool { tool, arg, since }, Some(id.clone())))
             }
@@ -308,8 +307,8 @@ impl Agent {
             Event::Words { text, .. } => told.said(text),
             Event::Thinking { .. } => told.thinks(),
             Event::Tool { id, name, input, .. } => {
-                let tool = self.how.tools.get(name).cloned().unwrap_or_else(|| name.clone());
-                told.does(id, tool, first_line(input, &self.how.request));
+                let (tool, arg) = called(&self.how, &self.folder, name, input);
+                told.does(id, tool, arg);
             }
             Event::ToolEnded { id, ok, .. } => told.did(id, *ok),
             _ => told.over(),
@@ -342,8 +341,8 @@ impl Agent {
             }
             (Event::Tool { name, input, .. }, _) => {
                 self.children_said.remove(id);
-                let tool = self.how.tools.get(name).cloned().unwrap_or_else(|| name.clone());
-                Some(Doing::Tool { tool, arg: first_line(input, &self.how.request), since })
+                let (tool, arg) = called(&self.how, &self.folder, name, input);
+                Some(Doing::Tool { tool, arg, since })
             }
             _ => None,
         };
@@ -537,7 +536,7 @@ impl Agent {
             self.comes(was.clone(), how);
         }
         if was.kind == agent::Kind::Agent {
-            let said = said.trim().lines().next().unwrap_or_default().to_string();
+            let said = weft_core::markdown::first_line(&said);
             let (name, since, at) = (was.name, was.since, now_millis());
             self.done.push(agent::Done { id, name, since, at, how, said });
         }
@@ -634,6 +633,17 @@ impl Agent {
         let goal = self.goal_going == Some(true);
         came.into_iter().filter(|_| !goal).map(|(_, woken)| woken).collect()
     }
+}
+
+/// What a person calls a tool, and what this call of it is about.
+fn called(
+    how: &weft_core::headless::Headless,
+    folder: &Path,
+    name: &str,
+    input: &Value,
+) -> (String, String) {
+    let tool = how.tools.get(name).cloned().unwrap_or_else(|| name.to_string());
+    (tool, crate::files::short(&first_line(input, &how.request), folder))
 }
 
 /// The first line of what a tool was given: the command it runs, else its

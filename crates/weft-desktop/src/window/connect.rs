@@ -247,14 +247,15 @@ fn main_view(
 
     cx.observe_window_bounds(window, |this: &mut GpuiDesktopView, window, _cx| {
         this.stale = true;
-        let wb = window.bounds();
+        // It is opened by its content's size, which a title bar is not in.
+        let (at, size) = (window.bounds().origin, window.viewport_size());
         // Each pane's terminal sizes itself from its own rectangle.
         if let Ok(mut guard) = this.shared.lock() {
             guard.app.set_window_bounds(
-                f32::from(wb.origin.x),
-                f32::from(wb.origin.y),
-                f32::from(wb.size.width),
-                f32::from(wb.size.height),
+                f32::from(at.x),
+                f32::from(at.y),
+                f32::from(size.width),
+                f32::from(size.height),
             );
         }
     })

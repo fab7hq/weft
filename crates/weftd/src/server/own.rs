@@ -296,9 +296,16 @@ impl Session {
         Some(unit)
     }
 
+    /// Its process is gone: so are its turn and what a subagent of it did.
+    pub(super) fn own_gone(&mut self, at: usize, pane: u32) {
+        self.turn_ends(at, pane, true);
+    }
+
     fn turn_ends(&mut self, at: usize, pane: u32, gone: bool) {
+        // A subagent goes on after the turn that started it.
+        let left = gone.then(|| self.at_work_for(at, pane)).flatten();
         let here = self.own.at.get_mut(&(at, pane));
-        if let Some((unit, _)) = here.and_then(|w| w.turn.take()) {
+        if let Some(unit) = here.and_then(|w| w.turn.take()).map(|(unit, _)| unit).or(left) {
             let (now, who) = (now(), self.who(at, pane));
             let session = who.map(|w| (w.harness, w.session.unwrap_or_default()));
             self.own.watch.tell(move |units| {

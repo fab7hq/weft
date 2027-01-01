@@ -476,7 +476,7 @@ impl Said<'_> {
     }
 
     /// The agent's `nth` message; `speaks` when it is the last thing an agent
-    /// that works said, which has the circle that says so.
+    /// that works said since it was asked, which has the circle that says so.
     fn agent(&self, item: &Item, nth: usize, speaks: bool) -> Element {
         let harness = self.whose.name;
         let layer = match nth {
@@ -543,7 +543,9 @@ pub(super) fn conversation_blocks(
     let said = Said { whose, files, zone };
     let mut kept = kept.into_iter().peekable();
     let mut chat_col = Vec::new();
-    let last_agent = items.iter().rposition(|it| it.kind == Kind::Agent);
+    // What the person said since is not answered yet.
+    let spoken = |it: &Item| matches!(it.kind, Kind::Agent | Kind::Person);
+    let last_agent = items.iter().rposition(spoken).filter(|i| items[*i].kind == Kind::Agent);
     let outcomes = outcomes_of(items);
 
     let mut i = 0;

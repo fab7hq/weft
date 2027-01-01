@@ -265,12 +265,7 @@ impl WeftDesktopApp {
                 return;
             }
             SessionAct::Speak => return self.speak(&project, pane),
-            // The ring stays, for another look or another pick.
-            SessionAct::Step(step) => {
-                let picked = self.step_of(&project, pane) == Some(step);
-                self.set_step(&project, pane, (!picked).then_some(step));
-                return;
-            }
+            SessionAct::Step(step) => return self.set_step(&project, pane, step),
             SessionAct::TakeOff(id) => {
                 self.take_off(&project, pane, id);
                 return;

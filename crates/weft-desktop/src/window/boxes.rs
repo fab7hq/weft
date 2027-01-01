@@ -156,6 +156,9 @@ fn moving(d: Div, el: &Element, path: &str) -> AnyElement {
     d.into_any_element()
 }
 
+/// The hover group of a box that `points`.
+const POINTED: &str = "pointed";
+
 impl GpuiDesktopView {
     /// One element as a box, with all it holds. `room` is the box it sits in,
     /// while its parts are still to be found.
@@ -287,9 +290,16 @@ impl GpuiDesktopView {
         // A sign on a message, under the pointer; none while words are picked.
         if el.on_point {
             d = d.opacity(0.0);
-            if let Some(row) = row.filter(|_| self.picks.picking.is_none()) {
-                d = d.group_hover(row, |s| s.opacity(1.0));
+            let of = row.unwrap_or(SharedString::from(POINTED));
+            if self.picks.picking.is_none() {
+                d = d.group_hover(of, |s| s.opacity(1.0));
             }
+        }
+        if el.off_point {
+            d = d.group_hover(POINTED, |s| s.opacity(0.0));
+        }
+        if el.points {
+            d = d.group(POINTED);
         }
         if text.font_mono {
             d = d.font_family(crate::fonts::MONO);
@@ -423,15 +433,50 @@ impl GpuiDesktopView {
             stateful = stateful.on_drag(tab, |tab, _, _, cx| cx.new(|_| DragChip(tab.clone())));
         }
         // A sign's name, for a screen reader and under the pointer.
-        if let Some(name) = el.aria_label.clone() {
+        if let Some(name) = el.aria_label.clone().filter(|_| el.is_sign()) {
             let said = SharedString::from(name);
-            stateful = stateful.aria_label(said.clone());
-            if el.is_sign() {
-                stateful = stateful.role(Role::Button);
-                stateful = stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
-            }
+            stateful = stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
+        }
+        if self.read_aloud.get() {
+            stateful = Self::read_as(stateful, el, cx);
         }
         self.pressable(stateful, el, cx).into_any_element()
+    }
+
+    /// What a screen reader is told of a box, and its press.
+    fn read_as(
+        mut d: ::gpui::Stateful<Div>,
+        el: &Element,
+        cx: &mut Context<Self>,
+    ) -> ::gpui::Stateful<Div> {
+        let Some(said) = el.said() else { return d };
+        let role = match el.role.as_deref() {
+            Some("menu") => Role::Group,
+            Some("radio") => Role::RadioButton,
+            Some("radiogroup") => Role::RadioGroup,
+            Some("switch") => Role::Switch,
+            Some("tab") => Role::Tab,
+            Some("tablist") => Role::TabList,
+            Some("textbox") => Role::TextInput,
+            None if el.action.is_none() => Role::Image,
+            _ => Role::Button,
+        };
+        d = d.aria_label(said).role(role);
+        if let Some(on) = el.aria_selected {
+            d = match role {
+                Role::RadioButton | Role::Switch => d.aria_toggled(on.into()),
+                _ => d.aria_selected(on),
+            };
+        }
+        if let Some(action) = el.action.clone() {
+            let press = cx.listener(move |this, _: &(), window, cx| {
+                this.click(action.clone(), window, cx);
+            });
+            d = d.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                press(&(), window, cx);
+            });
+        }
+        d
     }
 
     /// What a box does when it is clicked, and the menu a right click opens.

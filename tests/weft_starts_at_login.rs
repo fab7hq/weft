@@ -173,10 +173,15 @@ fn weft_starts_the_daemon_through_the_service_when_it_is_installed() {
     let runtime = std::env::temp_dir().join(format!("wl-rt-{}", std::process::id()));
     std::fs::create_dir_all(&runtime).unwrap();
     let weft = env!("CARGO_BIN_EXE_weft");
+    // A new home is set up from fab7's releases, which are out of reach here.
+    let offline = runtime.join("offline.gitconfig");
+    std::fs::write(&offline, "[url \"file:///nowhere/\"]\n\tinsteadOf = https://github.com/\n")
+        .unwrap();
     // The service's start, as launchd would run it: `weft --serve`, detached.
     let on_start = format!(
-        "XDG_RUNTIME_DIR=\"{}\" HOME=\"$WEFT_TEST_HOME\" PATH=/usr/bin:/bin nohup \"{weft}\" --serve </dev/null >/dev/null 2>&1 &",
-        runtime.display()
+        "XDG_RUNTIME_DIR=\"{}\" GIT_CONFIG_GLOBAL=\"{}\" HOME=\"$WEFT_TEST_HOME\" PATH=/usr/bin:/bin nohup \"{weft}\" --serve </dev/null >/dev/null 2>&1 &",
+        runtime.display(),
+        offline.display()
     );
     let w = World::with("start", &on_start);
     // SAFETY: this test's process is its own (nextest); nothing else reads it.

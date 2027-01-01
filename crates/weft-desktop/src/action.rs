@@ -507,7 +507,7 @@ pub enum SessionAct {
     Model(String),
     Effort(String),
     /// The step of the message in the field: picked, or taken off again.
-    Step(Step),
+    Step(Option<Step>),
     /// A file added to the message in the field, taken off again.
     TakeOff(u64),
     /// Speak the message, or stop: what was said is in the field.

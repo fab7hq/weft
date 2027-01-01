@@ -446,6 +446,29 @@ fn a_step_of_one_of_two_subagents_is_not_given_to_either() {
     assert_eq!(child, "9b53");
 }
 
+/// Recorded: a tool is told by its own name, whatever the title of its call
+/// says, and the harness's file says what a person calls it.
+#[test]
+fn a_tool_is_told_by_its_name_and_not_by_the_title_of_its_call() {
+    for (harness, ops) in [
+        ("grok", ["permission", "left", "subagent"]),
+        ("antigravity", ["permission", "left", "subagent"]),
+    ] {
+        let names = speaking_of(harness).tools;
+        for op in ops {
+            let events = heard(harness, op);
+            let told = events.iter().filter_map(|e| match e {
+                Event::Tool { name, .. } => Some(name),
+                _ => None,
+            });
+            let told: Vec<_> = told.collect();
+            assert!(!told.is_empty(), "{harness} {op}");
+            let unnamed: Vec<_> = told.iter().filter(|n| !names.contains_key(**n)).collect();
+            assert!(unnamed.is_empty(), "{harness} {op}: {unnamed:?}");
+        }
+    }
+}
+
 /// Recorded as each was stopped alone, by the harness's own call: what the
 /// adapter asks for is what was asked there, and the end is told after it.
 #[test]
