@@ -8,6 +8,7 @@ sent to it name. Without one it answers in a line.
   do:plan        offers a plan for a yes         do:list     keeps a list of its steps
   do:slow        works 60 s, until stopped       do:command  leaves a command running 60 s
   do:subagent    has a subagent work 20 s        do:wake     begins a turn by itself after 10 s
+  do:timer       waits for a timer of 40 s
   do:markdown    answers with every format       do:long     answers with 300 lines
   do:fail        its turn fails                  do:gone     ends without a word
   do:signout     is signed out, until its login
@@ -176,6 +177,16 @@ def agent_over(child, how):
 def do_wake(_):
     say("I look at it again in ten seconds.")
     after(10, lambda: own_turn("I looked again: the build is green."))
+
+
+def do_timer(_):
+    call, given = "call_" + uuid.uuid4().hex[:8], {"DurationSeconds": 40, "Prompt": "See if the build is done"}
+    update("tool_call", toolCallId=call, title="schedule", name="schedule", status="in_progress", rawInput=given)
+    if stop.wait(40):
+        update("tool_call_update", toolCallId=call, status="failed")
+        return "cancelled"
+    update("tool_call_update", toolCallId=call, status="completed")
+    say("The build is done.")
 
 
 def do_edit(_):

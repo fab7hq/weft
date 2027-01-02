@@ -30,6 +30,7 @@ signed_in = "/_meta/defaultAuthMethodId"
 lists = { forget = ["sessions", "delete"] }
 subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id", name = "description", how = "status", stop = { method = "_x.ai/subagent/cancel", id = "subagentId" } }
 left = { began = "_x.ai/task_backgrounded", id = "/update/task_id", name = "/update/command", ended = "_x.ai/task_completed", ended_id = "/update/task_snapshot/task_id", exit = "/update/task_snapshot/exit_code", stopped = "/update/task_snapshot/explicitly_killed", stop = { method = "_x.ai/task/kill", id = "taskId" } }
+wakes = { tool = "schedule", name = "Prompt", seconds = "DurationSeconds", cron = "CronExpression", exact = "ExactTiming", stays = "IsDaemon" }
 context = { used = "/_meta/totalTokens", model = "/_meta/modelId", size = "/_meta/totalContextTokens" }
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningPromptId" }
 own_turn = { method = "_x.ai/session_notification", ended = "turn_completed", how = "stop_reason" }
