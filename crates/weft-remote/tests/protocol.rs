@@ -313,6 +313,31 @@ fn job(kind: &str, state: weft_proto::StepState, done: u64, end: Option<&str>) -
     }
 }
 
+/// An app can take long to say what is left of a plan: a device that read the
+/// list before is told it then, and nothing when nothing moved.
+#[test]
+fn a_device_is_told_when_how_an_app_stands_moves() {
+    use weft_proto::Event;
+    let mut h = Harness::proxied("apps");
+    let _app = h.session("work");
+    let (mut d, _) = h.allowed("d_1");
+    d.agents(1);
+    let app = "app";
+    let view = |used: u8| {
+        json!({"rows": [{"name": app, "title": app, "program": app,
+            "state": {"ready": {"version": null}},
+            "limits": [{"plan": "Free", "percent": used}]}]})
+    };
+    for used in [3, 3, 4] {
+        h.said.event(Event::Setup { view: view(used) });
+    }
+    for used in [3, 4] {
+        let told = d.next_of("apps");
+        let limits = &told["apps"][0]["limits"];
+        assert_eq!(*limits, json!([{"plan": "Free", "percent": used}]), "{told}");
+    }
+}
+
 #[test]
 fn a_device_is_told_each_job_and_the_jobs_there_when_it_connects() {
     use weft_proto::{Event, StepState};

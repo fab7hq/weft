@@ -161,6 +161,10 @@ pub struct Row {
     /// have several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<Account>>,
+    /// What is left of the person's plan, for an app with no accounts of its
+    /// own here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<crate::limits::Limit>,
 }
 
 /// One account of an app, as Settings and Start show it.
@@ -171,11 +175,20 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     pub state: State,
+    /// What is left of its plan, where the app says it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<crate::limits::Limit>,
 }
 
 impl Account {
     pub fn new(a: &crate::accounts::Account, state: State) -> Self {
-        Account { id: a.id.clone(), name: a.name.clone(), email: a.who.email.clone(), state }
+        Account {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            email: a.who.email.clone(),
+            state,
+            limits: Vec::new(),
+        }
     }
 }
 
@@ -417,6 +430,7 @@ pub fn checking(h: &Harness) -> Row {
         state: State::Checking,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     }
 }
 
@@ -447,6 +461,7 @@ pub fn row(h: &Harness, found: Option<(Readiness, Option<String>)>, latest: Opti
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     }
 }
 
@@ -478,6 +493,7 @@ mod tests {
             state,
             version: None,
             accounts: None,
+            limits: Vec::new(),
         };
         let view = View {
             rows: vec![
@@ -735,14 +751,20 @@ mod tests {
             state: State::Behind { have: "0.1.0".into(), latest: "0.2.0".into() },
             version: None,
             accounts: None,
+            limits: Vec::new(),
         });
         assert!(!v.up_to_date());
     }
 
     #[test]
     fn a_new_agent_takes_the_account_used_last_that_can_start() {
-        let account =
-            |id: &str, state| Account { id: id.into(), name: id.into(), email: None, state };
+        let account = |id: &str, state| Account {
+            id: id.into(),
+            name: id.into(),
+            email: None,
+            state,
+            limits: Vec::new(),
+        };
         let ready = || State::Ready { version: None };
         let all = vec![
             account("out", State::SignedOut),

@@ -28,6 +28,7 @@ mod eval_line;
 mod headless;
 mod jobs;
 mod judges;
+mod limits;
 mod login;
 mod models;
 mod notices;
@@ -189,6 +190,8 @@ enum Wake {
     },
     /// About what each agent app offers to run on.
     Models(models::Did),
+    /// What one app says is left of the person's plan.
+    Limits(Box<limits::Said>),
     Voice(voice::Did),
     /// Time to look at the ledgers again.
     Tick,
@@ -339,6 +342,7 @@ pub struct Session {
     update: Option<Newer>,
     /// What each agent app last said it offers to run on.
     models: models::Kept,
+    limits: limits::Kept,
     accounts: crate::accounts::Kept,
     voice: voice::Voice,
     looks: accounts::Looks,

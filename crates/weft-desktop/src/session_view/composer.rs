@@ -148,7 +148,7 @@ fn words_field(f: &Foot, asks: bool) -> Element {
 /// The model, its effort and how full the session is, which open their panel.
 fn model_key(f: &Foot, shown: &Field) -> Element {
     let s = f.session;
-    let filled = weft_core::uses::filled(s).map(|n| fill("uses.percent", &[("n", &n.to_string())]));
+    let filled = uses::filled(s).map(|n| fill("uses.percent", &[("n", &n.to_string())]));
     let place = div().flex_row().style("min-width", "0").style("padding-right", "6px");
     let place = if shown.asks { place.style("opacity", "0.45") } else { place };
     if shown.model.is_empty() && filled.is_none() {
@@ -173,10 +173,11 @@ fn model_key(f: &Foot, shown: &Field) -> Element {
         .children(shown.effort.map(|e| small(e.to_string())))
         .children(filled.map(small));
     let el = if open { el.bg(palette::SELECTED_BG) } else { el };
+    let filled_or_limited =
+        uses::filled(s).is_some() || !uses::limits(&s.limits, f.now, f.zone).is_empty();
     // An app that says no more has its model by name, not to be changed.
-    let more = !s.models.is_empty()
-        || (s.effort.is_some() && s.efforts.len() > 1)
-        || !weft_core::uses::uses(s, f.now, f.zone).is_empty();
+    let more =
+        !s.models.is_empty() || (s.effort.is_some() && s.efforts.len() > 1) || filled_or_limited;
     place.child(match more && f.connected && !shown.asks {
         true => el.role("button").on_click(f.does(SessionAct::Menu(FootMenu::Model))),
         false => el,
@@ -535,16 +536,27 @@ pub(super) fn model_panel(f: &Foot) -> Element {
         parts.push(heading(word("composer.effort").into(), parts.is_empty()));
         parts.push(efforts(f));
     }
-    let uses = weft_core::uses::uses(s, f.now, f.zone);
-    if !uses.is_empty() {
+    if let Some(full) = uses::conversation(s) {
         parts.push(heading(word("composer.context").into(), parts.is_empty()));
-        parts.extend(uses.iter().map(used));
+        parts.push(used(&full, LINE).style("padding", "5px 12px"));
+    }
+    let groups = uses::limits(&s.limits, f.now, f.zone);
+    if !groups.is_empty() {
+        let first = parts.is_empty();
+        let heading = heading(word("composer.limits").into(), first);
+        parts.push(if first { heading } else { heading.style("margin-top", "7px") });
+    }
+    for g in &groups {
+        parts.extend(g.name.as_deref().map(|n| group_name(n).style("padding", "5px 12px 1px")));
+        parts.extend(g.limits.iter().map(|u| used(u, LINE).style("padding", "5px 12px")));
     }
     let panel = div()
         .layer("model panel")
         .w(PANEL)
         .flex_col()
         .style("padding", "4px 0 12px 0")
+        .style("max-height", format!("{}px", f.above))
+        .style("overflow-y", "auto")
         .bg(palette::SURFACE)
         .border(palette::BLUE_BORDER)
         .panel_corners()
@@ -637,33 +649,32 @@ pub(super) fn efforts(f: &Foot) -> Element {
     )
 }
 
-pub(super) fn used(u: &weft_core::uses::Use) -> Element {
+/// The models that share the limits under it.
+pub(crate) fn group_name(name: &str) -> Element {
+    let el = div().self_stretch().shrink_0().font_size(12).style("line-height", "17px");
+    el.color(palette::MUTED).text(name)
+}
+
+/// A line of what is used or left, `width` wide with its bar; no bar when how
+/// much is not known.
+pub(crate) fn used(u: &uses::Use, width: u32) -> Element {
     let bar = |w: u32, colour| div().w(w).h(4).bg(colour).style("border-radius", "2px");
-    let of = LINE * u32::from(u.percent) / 100;
+    let said = div()
+        .self_stretch()
+        .flex_row()
+        .justify_between()
+        .gap(10)
+        .child(crate::tree_view::line(&u.name).style("min-width", "0"))
+        .child(div().shrink_0().color(palette::MUTED).text(&u.said));
+    let full = u.percent.map(|n| bar(width * u32::from(n) / 100, palette::BLUE_BORDER));
     div()
         .layer(format!("used {}", u.name))
         .self_stretch()
         .shrink_0()
         .flex_col()
         .gap(5)
-        .style("padding", "5px 12px")
         .font_size(13)
         .style("line-height", "17px")
-        .child(
-            div()
-                .self_stretch()
-                .flex_row()
-                .justify_between()
-                .gap(10)
-                .child(crate::tree_view::line(&u.name).style("min-width", "0"))
-                .child(div().shrink_0().color(palette::MUTED).text(&u.said)),
-        )
-        .child(
-            div()
-                .w(LINE)
-                .h(4)
-                .bg(palette::LINE)
-                .style("border-radius", "2px")
-                .child(bar(of, palette::BLUE_BORDER)),
-        )
+        .child(said)
+        .children(full.map(|full| bar(width, palette::LINE).child(full)))
 }

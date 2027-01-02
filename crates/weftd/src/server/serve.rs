@@ -138,6 +138,7 @@ impl Session {
             dismissed: None,
             update: None,
             models: models::Kept::read(config),
+            limits: Default::default(),
             accounts: crate::accounts::Kept::read(config),
             voice,
             looks: Default::default(),
@@ -290,6 +291,7 @@ impl Session {
                 self.answer(call, answer);
             }
             Wake::Models(did) => self.models_did(did),
+            Wake::Limits(said) => self.limits_said(*said),
             Wake::Voice(did) => self.voice_did(did),
             Wake::SignIn { run, did } => self.sign_in_did(run, did),
             Wake::HarnessFiles => {

@@ -34,13 +34,14 @@ pub(super) enum Did {
 }
 
 /// One app as one of its accounts, by the key its answer is kept under.
+#[derive(Clone)]
 pub(super) struct App {
-    key: String,
-    run: Harness,
+    pub key: String,
+    pub run: Harness,
 }
 
 /// The app's own account is kept under its name, as an app without accounts.
-fn key(app: &str, account: &str) -> String {
+pub(super) fn key(app: &str, account: &str) -> String {
     if account == OWN { app.into() } else { format!("{app}/{account}") }
 }
 
@@ -113,6 +114,7 @@ impl Session {
                 let mut said = self.models.said.clone();
                 said.retain(|name, _| apps.iter().any(|a| a.key == *name));
                 self.keep_models(said);
+                self.keep_limits_of(&apps);
                 for app in apps {
                     if !self.models.asking.contains(&app.key) {
                         self.ask_app(app);
@@ -134,8 +136,10 @@ impl Session {
                     self.keep_models(said);
                 }
                 if self.models.again.remove(&app.key) {
-                    self.ask_app(*app);
+                    return self.ask_app(*app);
                 }
+                // After its models: it is started for one thing at a time.
+                self.ask_limits(*app, true);
             }
         }
     }

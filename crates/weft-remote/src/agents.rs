@@ -429,7 +429,7 @@ impl Project {
 pub fn supported(files: &Harnesses, setup: &Value, projects: &[&Project]) -> Value {
     use weft_core::onboarding::{Account, Row, State};
     let rows = setup["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let of = |a: &Account| json!({"id": a.id, "name": a.name, "state": a.state.code(), "not_ready": a.state.not_ready()});
+    let of = |a: &Account| json!({"id": a.id, "name": a.name, "state": a.state.code(), "not_ready": a.state.not_ready(), "limits": a.limits});
     let last = |p: &Project, app: &str| {
         let mut all = setup["last"].as_object().into_iter().flatten();
         let (_, apps) = all.find(|(root, _)| project_key(Path::new(root)) == p.key)?;
@@ -456,6 +456,7 @@ pub fn supported(files: &Harnesses, setup: &Value, projects: &[&Project]) -> Val
                 "state": state.code(),
                 "not_ready": state.not_ready(),
                 "eval": h.eval,
+                "limits": full.as_ref().map(|r| &r.limits),
                 "accounts": accounts.map(|all| all.iter().map(of).collect::<Vec<_>>()),
                 "picks": full.as_ref().filter(|_| accounts.is_some()).map(picks),
             })
@@ -1012,7 +1013,8 @@ mod tests {
                 {"name": "claude-code", "title": "Claude Code", "program": "claude", "state": ready,
                  "accounts": [
                     {"id": "own", "name": "Personal", "email": "ada@home.com", "state": ready},
-                    {"id": "x", "name": "Work", "email": "ada@studio.com", "state": ready},
+                    {"id": "x", "name": "Work", "email": "ada@studio.com", "state": ready,
+                     "limits": [{"minutes": 300, "percent": 41}]},
                     {"id": "y", "name": "Old", "state": "signed_out"}]},
                 {"name": "codex", "title": "Codex", "program": "codex", "state": ready}],
         });
@@ -1022,7 +1024,8 @@ mod tests {
         let claude = &rows[0];
         assert_eq!(
             claude["accounts"][1],
-            json!({"id": "x", "name": "Work", "state": "ready", "not_ready": null})
+            json!({"id": "x", "name": "Work", "state": "ready", "not_ready": null,
+                "limits": [{"minutes": 300, "percent": 41}]})
         );
         assert_eq!(claude["accounts"][2]["not_ready"], "settings.apps.signed_out");
         assert_eq!(claude["picks"], json!({"shop": "x", "site": "own"}));

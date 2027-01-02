@@ -102,6 +102,12 @@ impl Agent {
         !matches!(self.runs, Runs::Ended | Runs::Handing(Next::Nothing | Next::Closed))
     }
 
+    /// Ask its own process what is left of the person's plan; whether it can
+    /// tell.
+    pub(in crate::server) fn asks_limits(&self) -> bool {
+        matches!(&self.runs, Runs::Headless { process, ready: true } if process.asks_limits())
+    }
+
     /// Whether nothing sent to it still waits to be handed over.
     pub(in crate::server) fn has_all(&self) -> bool {
         self.queue.0.iter().all(|m| m.state != State::Waiting)
@@ -479,7 +485,8 @@ impl Agent {
             Event::Listed(list) => self.list = list,
             Event::Task { .. } => {}
             Event::Context(context) => self.context = context,
-            Event::Limits(limits) => self.limits = limits,
+            // The account's, not the session's.
+            Event::Limits(_) => {}
         }
         None
     }

@@ -418,6 +418,7 @@ fn new_team_greys_an_agent_not_ready_and_never_picks_it() {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     app.store.clients[0].setup = Some(View {
         rows: vec![

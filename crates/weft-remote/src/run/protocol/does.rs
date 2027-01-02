@@ -225,6 +225,14 @@ impl Remote {
         self.ask(at, call, conn, req, Carries::Answer)
     }
 
+    /// Each agent app Weft supports and how it stands, as Settings lists them.
+    pub(in crate::run) fn supported(&self) -> Value {
+        let files =
+            serde_json::from_value(self.control.opened["harnesses"].clone()).unwrap_or_default();
+        let open: Vec<_> = self.projects.iter().flatten().map(|o| &o.agents).collect();
+        agents::supported(&files, &self.control_setup, &open)
+    }
+
     /// The machine's settings, over its own link: no project need be open.
     /// With `what`, what else Settings shows: the `rules` an Eval's readers
     /// keep, as RingFrame says them, or the `harnesses` Weft supports.
@@ -233,11 +241,8 @@ impl Remote {
             None => Call::ConfigGet,
             // What the remote holds itself: no call to make.
             Some("harnesses") => {
-                let files = serde_json::from_value(self.control.opened["harnesses"].clone())
-                    .unwrap_or_default();
-                let open: Vec<_> = self.projects.iter().flatten().map(|o| &o.agents).collect();
-                let supported = agents::supported(&files, &self.control_setup, &open);
-                self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
+                let apps = self.supported();
+                self.send(conn, json!({"type": "ok", "req": req, "settings": apps}));
                 return Ok(true);
             }
             Some("rules") => Call::Read {

@@ -9,6 +9,7 @@ mod account;
 mod acp;
 mod app_server;
 mod left;
+mod limits;
 mod offers;
 mod past;
 mod session;
@@ -22,11 +23,12 @@ use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
 use weft_core::models::Model;
 pub use weft_core::session::{
-    Choice, Context, Doing, Done, How, Is, Kind, Limit, Listed, Named, Question, Running,
+    Choice, Context, Doing, Done, How, Is, Kind, Listed, Named, Question, Running,
 };
 
 pub use account::{sign_in, sign_out, signed_in};
 pub use left::end_all;
+pub use limits::limits;
 pub use offers::offers;
 pub use past::{Past, past};
 pub use session::Session;
@@ -122,8 +124,9 @@ pub enum Event {
     Listed(Vec<Listed>),
     /// How full the conversation is. None once what was said of it is old.
     Context(Option<Context>),
-    /// What is used of the person's plan, for the spans of time it names.
-    Limits(Vec<Limit>),
+    /// Its answer about what is left of the person's plan, to be read as its
+    /// harness file says.
+    Limits(Value),
 }
 
 impl Event {
@@ -292,6 +295,11 @@ pub trait Protocol: Send {
     /// What each command left running printed last. It is looked at now and
     /// then: one that prints much would tell of every line.
     fn printed(&self) -> Vec<(String, Print)> {
+        Vec::new()
+    }
+    /// Ask what is left of the person's plan: [`Event::Limits`] is the answer.
+    /// Nothing where its protocol does not tell it.
+    fn limits(&mut self) -> Vec<Value> {
         Vec::new()
     }
     /// Every model with its efforts, where the harness lists them so; None

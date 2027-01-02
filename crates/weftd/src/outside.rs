@@ -65,6 +65,13 @@ pub trait Outside: Send + Sync {
         folder: &Path,
         kept: &Path,
     ) -> Option<weft_core::models::Offers>;
+    /// What is left of the person's plan, asked of `h` in `folder` with no
+    /// session and no model; none when it could not tell.
+    fn limits(
+        &self,
+        h: &crate::harness::Harness,
+        folder: &Path,
+    ) -> Option<Vec<weft_core::limits::Limit>>;
     /// Whether a harness's program is on this machine: on `PATH`, or where
     /// the person said it is (an absolute path).
     fn on_path(&self, program: &str) -> bool;
@@ -239,6 +246,14 @@ impl Outside for Machine {
         crate::agent::offers(h, folder, &format!("models-{}-{}", h.name, std::process::id()), kept)
     }
 
+    fn limits(
+        &self,
+        h: &crate::harness::Harness,
+        folder: &Path,
+    ) -> Option<Vec<weft_core::limits::Limit>> {
+        crate::agent::limits(h, folder)
+    }
+
     fn on_path(&self, program: &str) -> bool {
         if program.contains('/') {
             return runnable(Path::new(program));
@@ -358,6 +373,9 @@ impl Outside for Machine {
 /// Who is signed in to each account of a described world.
 pub type People = Arc<std::sync::Mutex<std::collections::HashMap<Option<PathBuf>, Who>>>;
 
+/// What each harness says is left of the plan, by its name.
+pub type LimitsOf = std::collections::BTreeMap<String, Vec<weft_core::limits::Limit>>;
+
 /// A world a test describes: the programs in it and what each answers.
 /// Nothing else exists, so nothing from the machine running the test reaches
 /// the daemon.
@@ -385,6 +403,7 @@ pub struct Fixed {
     people: Option<People>,
     /// What the harnesses that say it offer to run on.
     offers: Arc<std::sync::Mutex<weft_core::models::Models>>,
+    limits: Arc<std::sync::Mutex<LimitsOf>>,
     silent: Vec<String>,
     /// The folder downloads come from, and the languages there.
     voices: crate::voice::packs::Source,
@@ -422,6 +441,7 @@ impl Default for Fixed {
             signed_out: None,
             people: None,
             offers: Arc::default(),
+            limits: Arc::default(),
             silent: Vec::new(),
             voices: crate::voice::packs::Source { first: None, ..Default::default() },
             slow: None,
@@ -492,6 +512,13 @@ impl Fixed {
     /// What each harness offers to run on, by its name, as it stands when asked.
     pub fn with_offers(mut self, offers: Arc<std::sync::Mutex<weft_core::models::Models>>) -> Self {
         self.offers = offers;
+        self
+    }
+
+    /// What each harness says is left of the plan, by its name, as it stands
+    /// when asked.
+    pub fn with_limits(mut self, limits: Arc<std::sync::Mutex<LimitsOf>>) -> Self {
+        self.limits = limits;
         self
     }
 
@@ -636,6 +663,14 @@ impl Outside for Fixed {
             std::thread::sleep(Duration::from_secs(60));
         }
         self.offers.lock().expect("offers").get(&h.name).cloned()
+    }
+
+    fn limits(
+        &self,
+        h: &crate::harness::Harness,
+        _folder: &Path,
+    ) -> Option<Vec<weft_core::limits::Limit>> {
+        self.limits.lock().expect("limits").get(&h.name).cloned()
     }
 
     fn on_path(&self, program: &str) -> bool {

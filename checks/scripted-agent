@@ -257,6 +257,8 @@ def one_turn(call, prompt):
     except Exception as why:  # the protocol still gets its answer
         said = {"error": {"code": -32603, "message": f"scripted: {why}"}}
     state["used"] = min(state["used"] + 9000, 195000)
+    HOME.mkdir(parents=True, exist_ok=True)
+    (HOME / "turns").write_text(str(turns() + 1))
     if isinstance(said, dict):
         return send({"id": call, **said})
     meta = {"totalTokens": state["used"], "modelId": state["model"]}
@@ -326,6 +328,24 @@ def terminal():
     input("The scripted agent's terminal. Press Enter to leave. ")
 
 
+def turns():
+    try:
+        return int((HOME / "turns").read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def usage():
+    """What is left of a plan it does not have: each turn takes 7 of 100 of the five hours."""
+    now = int(time.time())
+    five = {"minutes": 300, "used": min(41 + 7 * turns(), 100), "resets": now + 3 * 3600}
+    week = {"minutes": 10080, "used": 20, "resets": now + 4 * 86400}
+    return {"groups": [
+        {"name": "Large models", "limits": [five, week, {"minutes": 10080, "model": "Scripted XL", "used": 0}]},
+        {"name": "Small models", "limits": [{"minutes": 300, "left": 12}, {"minutes": 43200}]},
+    ]}
+
+
 if sys.argv[1:2] == ["--version"]:
     print("scripted 1.0.0")
 elif sys.argv[1:] in (["login"], ["logout"]):
@@ -334,6 +354,8 @@ elif sys.argv[1:] in (["login"], ["logout"]):
     signed_out(sys.argv[1] == "logout")
 elif sys.argv[1:] == ["plugin", "list"]:
     print(json.dumps([{"name": "rf"}]))
+elif sys.argv[1:] == ["usage"]:
+    print(json.dumps(usage()))
 elif sys.argv[1:2] == ["sessions"]:
     pass
 elif sys.argv[1:] == ["acp"]:

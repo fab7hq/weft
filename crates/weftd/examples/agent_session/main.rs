@@ -5,6 +5,7 @@
 //!   agent_session <harness file> run <folder> <mark> [session]
 //!   agent_session <harness file> conversation <folder> <session>
 //!   agent_session <harness file> offers <folder>
+//!   agent_session <harness file> limits <folder>
 //!   agent_session <harness file> end-all <folder>   (after a kill of `run`)
 //!
 //! Commands: `prompt <text>`, `cancel`, `allow`, `deny`, `pick <option>`,
@@ -29,6 +30,7 @@ fn main() {
         "offers" => {
             println!("{:#?}", weftd::agent::offers(&h, Path::new(folder), "offers", &kept()))
         }
+        "limits" => println!("{:#?}", weftd::agent::limits(&h, Path::new(folder))),
         "end-all" => weftd::agent::end_all(&kept()),
         _ => run(&h, folder, &rest[0], rest.get(1).cloned()),
     }

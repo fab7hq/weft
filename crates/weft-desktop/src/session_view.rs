@@ -8,6 +8,7 @@ use weft_core::eval_line::EvalLine;
 use weft_core::queue::{Message, State};
 use weft_core::session::{Named, Runs, Session, What};
 use weft_core::steps::{STEPS, Step};
+use weft_core::uses;
 use weft_core::words::{fill, say, word};
 
 use crate::action::{Focus, FootMenu, PaneAct, SessionAct, WindowAct};
@@ -27,6 +28,7 @@ mod composer;
 
 pub use asked::*;
 pub use composer::*;
+pub(crate) use composer::{group_name, used};
 
 pub struct Foot<'a> {
     pub project: &'a Path,
@@ -57,6 +59,8 @@ pub struct Foot<'a> {
     /// Why the microphone hears nothing, under `FootMenu::NoMic`.
     pub no_mic: Option<No>,
     pub width: f32,
+    /// How tall what opens over the field may be.
+    pub above: u32,
     pub split: bool,
     /// The team whose coach it is: its page shows no Eval.
     pub coach_of: Option<&'a str>,

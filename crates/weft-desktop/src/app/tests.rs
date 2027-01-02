@@ -155,6 +155,7 @@ fn sample_harnesses() -> Harnesses {
         name: name.to_string(),
         title: title.to_string(),
         program: prog.to_string(),
+        limits: None,
         verified: Some("2.1.300".into()),
         args: Vec::new(),
         config_env: None,
@@ -214,6 +215,7 @@ pub(crate) fn all_ready(harnesses: &Harnesses) -> SetupView {
             state: SetupState::Ready { version: None },
             version: None,
             accounts: None,
+            limits: Vec::new(),
         })
         .collect();
     SetupView { rows, ..Default::default() }
@@ -488,6 +490,7 @@ fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     app.store.clients[0].setup = Some(SetupView {
         rows: vec![
@@ -957,6 +960,7 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
             state: SetupState::NotSetUp,
             version: Some("2.1.316".into()),
             accounts: None,
+            limits: Vec::new(),
         }],
         ..Default::default()
     });
@@ -1076,6 +1080,7 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     app.store.clients[0].setup = Some(SetupView {
         weft: "0.4.3 → 0.4.4".into(),
@@ -2610,6 +2615,7 @@ fn a_failed_step_shows_its_own_last_lines_under_its_row() {
             },
             version: None,
             accounts: None,
+            limits: Vec::new(),
         }],
         ..Default::default()
     });
@@ -2631,6 +2637,7 @@ fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
     // Ready: nothing opens.
@@ -2932,6 +2939,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     // The first look: one harness still answering, one not on this machine.
     let asking = SetupView {

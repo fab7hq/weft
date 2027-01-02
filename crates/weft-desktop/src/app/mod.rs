@@ -574,6 +574,12 @@ impl WeftDesktopApp {
         window - list
     }
 
+    /// The room over the message field, in a window of any height.
+    fn above_field(&self) -> u32 {
+        let window = self.state.settings.window_bounds.map_or(800.0, |b| b.height);
+        (window - 200.0).max(200.0) as u32
+    }
+
     /// The tab in front of the focused pane group.
     pub(super) fn active_tab(&self) -> Option<SavedPaneTab> {
         let panes = &self.state.panes;

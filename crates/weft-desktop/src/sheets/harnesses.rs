@@ -4,7 +4,9 @@
 //! plugin, each step shown as it runs.
 
 use weft_core::harness::Harness;
+use weft_core::limits::Limit;
 use weft_core::onboarding::{Account, Next, State};
+use weft_core::uses;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
@@ -12,6 +14,7 @@ use crate::action::{Focus, SheetAct};
 use crate::daemon::Whose;
 use crate::gpui::{Element, div, input_el, palette};
 use crate::icons::Icon;
+use crate::session_view::{group_name, used};
 use crate::ui::{Size, Tone, button, icon_only};
 use crate::waiting::Progress;
 
@@ -167,14 +170,14 @@ pub(super) fn render(props: &SheetProps) -> Element {
         // What it needs is in its line, and its button says what is done.
         let act = state.as_ref().and_then(|s| act(props, &h.name, "", s));
         let said = !(st.word.is_empty() || st.needs && act.is_some());
-        let row = div()
+        let left = row.and_then(|r| left(props, &r.limits));
+        let line = div()
             .layer(format!("harness {}", h.title))
             .self_stretch()
             .flex_row()
             .gap(12)
             .pad(14, 0)
             .items_center()
-            .border_bottom(palette::LINE)
             .child(
                 div()
                     .w(16)
@@ -186,7 +189,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
             .child(label)
             .children(said.then(|| chip(&st)))
             .children(act);
-        body = body.child(row).children(failed(job, state.as_ref()));
+        body = body.child(with_left(line, left)).children(failed(job, state.as_ref()));
     }
     body
 }
@@ -207,7 +210,9 @@ fn with_accounts(props: &SheetProps, h: &Harness) -> Vec<Element> {
         Whose::New(name) => Some(signing_in_to(name)),
         Whose::Account(_) => None,
     });
-    let new = new.or_else(|| Some(account_row("new").child(naming(props, app, NEW_ACCOUNT)?)));
+    let new = new.or_else(|| {
+        Some(with_left(account_row("new").child(naming(props, app, NEW_ACCOUNT)?), None))
+    });
     let add = match &state {
         _ if new.is_some() => None,
         Some(s @ State::NoAccount) => act(props, app, "", s),
@@ -257,7 +262,51 @@ fn account_row(layer: &str) -> Element {
         .items_center()
         .style("min-height", "34px")
         .style("padding", "6px 0 6px 28px")
-        .border_bottom(palette::LINE)
+}
+
+/// A row, with what is left of its plan under it once that is told.
+fn with_left(row: Element, left: Option<Element>) -> Element {
+    let Some(left) = left else { return row.border_bottom(palette::LINE) };
+    let both = div().self_stretch().flex_col().border_bottom(palette::LINE);
+    both.child(row.style("padding-bottom", "6px")).child(left)
+}
+
+/// What is left of a plan, two beside each other: each limit, or the limits
+/// of each group of models under its name.
+fn left(props: &SheetProps, limits: &[Limit]) -> Option<Element> {
+    const WIDE: u32 = 274;
+    let zone = props.own_link.or(props.clients.first()).map_or(0, |c| c.zone);
+    let line = |u: &uses::Use| used(u, WIDE).w(WIDE).style("padding", "5px 0");
+    let mut groups = uses::limits(limits, crate::tree_view::now_millis(), zone);
+    // The plan's own, with no name, stand one to a place.
+    let named = groups.iter().any(|g| g.name.is_some());
+    if !named {
+        groups = groups
+            .into_iter()
+            .flat_map(|g| g.limits)
+            .map(|u| uses::Group { name: None, limits: vec![u] })
+            .collect();
+    }
+    let mut cells = groups
+        .iter()
+        .map(|g| {
+            let name = match &g.name {
+                Some(name) => Some(group_name(name)),
+                // Level with the ones beside it.
+                None => named.then(|| div().h(17)),
+            };
+            let name = name.map(|n| n.style("padding-bottom", "5px"));
+            let cell = div().w(WIDE).shrink_0().flex_col();
+            cell.children(name).children(g.limits.iter().map(line))
+        })
+        .peekable();
+    cells.peek()?;
+    let pairs = std::iter::from_fn(|| {
+        let two: Vec<Element> = cells.by_ref().take(2).collect();
+        (!two.is_empty()).then(|| div().flex_row().gap(24).children(two))
+    });
+    let all = div().layer("limits").self_stretch().flex_col();
+    Some(all.style("padding", "0 0 14px 28px").children(pairs))
 }
 
 /// An account's name, and under it who it is or what goes on with it.
@@ -272,9 +321,8 @@ fn account_said(name: &str, said: Option<String>) -> Element {
 
 /// An account whose login runs in the terminal under the page.
 fn signing_in_to(name: &str) -> Element {
-    account_row(name)
-        .child(account_said(name, Some(word("settings.apps.signing_in").to_string())))
-        .child(close_login())
+    let said = account_said(name, Some(word("settings.apps.signing_in").to_string()));
+    with_left(account_row(name).child(said).child(close_login()), None)
 }
 
 fn account(props: &SheetProps, app: &str, a: &Account) -> Element {
@@ -282,7 +330,7 @@ fn account(props: &SheetProps, app: &str, a: &Account) -> Element {
         return signing_in_to(&a.name);
     }
     if let Some(field) = naming(props, app, &a.id) {
-        return account_row(&a.name).child(field);
+        return with_left(account_row(&a.name).child(field), None);
     }
     let row = account_row(&a.name);
     let runs = props.account_job(app, &a.id).filter(|p| p.running());
@@ -292,7 +340,8 @@ fn account(props: &SheetProps, app: &str, a: &Account) -> Element {
     });
     let step = step.or_else(|| matches!(a.state, State::Running(_)).then(|| a.state.words()));
     if let Some(step) = step {
-        return row.child(account_said(&a.name, Some(step))).child(crate::waiting::dot());
+        let row = row.child(account_said(&a.name, Some(step))).child(crate::waiting::dot());
+        return with_left(row, left(props, &a.limits));
     }
     let st = standing(Some(&a.state));
     let machine = [("machine", props.machine)];
@@ -305,11 +354,13 @@ fn account(props: &SheetProps, app: &str, a: &Account) -> Element {
     };
     let rename = SheetAct::EditSetting(account_key(app, &a.id));
     let remove = SheetAct::RemoveAccount { app: app.into(), account: a.id.clone() };
-    row.child(account_said(&a.name, (!said.is_empty()).then(|| said.join(" · "))))
+    let row = row
+        .child(account_said(&a.name, (!said.is_empty()).then(|| said.join(" · "))))
         .children(chip)
         .children(act)
         .child(bare("rename", Icon::Edit, "accounts.rename").on_click(rename))
-        .child(bare("remove", Icon::Close, "accounts.remove").on_click(remove))
+        .child(bare("remove", Icon::Close, "accounts.remove").on_click(remove));
+    with_left(row, left(props, &a.limits))
 }
 
 /// How it stands, in a word.

@@ -200,15 +200,6 @@ pub struct Context {
     pub size: u64,
 }
 
-/// How much is used of what the person's plan allows in a span of time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Limit {
-    pub minutes: u32,
-    pub percent: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets: Option<i64>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -316,7 +307,7 @@ pub struct Session {
     /// None while its app has not said it.
     pub context: Option<Context>,
     /// Empty where its app says none.
-    pub limits: Vec<Limit>,
+    pub limits: Vec<crate::limits::Limit>,
     pub asks: Vec<Ask>,
     /// The model in effect: an id of `models`, or a name not among them.
     pub model: String,

@@ -34,6 +34,17 @@ context = { used = "/_meta/totalTokens", model = "/_meta/modelId", size = "/_met
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningPromptId" }
 own_turn = { method = "_x.ai/session_notification", ended = "turn_completed", how = "stop_reason" }
 
+[limits]   # each kind that an app tells: a share, one model's, one counted, and one that it knows of and cannot say
+command = ["usage"]
+groups = ["/groups"]
+group = "/name"
+each = ["/limits"]
+minutes = "/minutes"
+model = "/model"
+used = "/used"
+count = "/left"
+resets = "/resets"
+
 [plugin]   # it says that Fab7's plugin is there, so nothing is left to set up
 list = ["plugin", "list"]
 

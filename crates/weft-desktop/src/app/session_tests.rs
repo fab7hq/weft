@@ -945,6 +945,7 @@ fn a_model_is_picked_from_the_apps_own_list() {
     does(&mut app, SessionAct::Menu(FootMenu::Model));
     let panel = "CLAUDE’S MODELS Opus 5.5 ✓ Haiku 5.5 EFFORT low high";
     assert_eq!(text(&app.render(), "model panel"), panel);
+    assert_eq!(asked(&mut wire), [SessionVerb::Limits], "looked at, they are asked again");
     does(&mut app, SessionAct::Model("haiku".into()));
     let pick = |model: Option<&str>, effort: Option<&str>| SessionVerb::Pick {
         model: model.map(Into::into),
@@ -957,6 +958,7 @@ fn a_model_is_picked_from_the_apps_own_list() {
     };
     does(&mut app, SessionAct::Menu(FootMenu::Model));
     assert!(level(&app, "high"));
+    asked(&mut wire);
     does(&mut app, SessionAct::Effort("low".into()));
     assert_eq!(asked(&mut wire), vec![pick(None, Some("low"))]);
     assert!(level(&app, "low"), "the slider stays where it was let go");
@@ -972,13 +974,17 @@ fn a_model_is_picked_from_the_apps_own_list() {
 fn how_full_the_conversation_is_and_the_limits_stand_with_the_model() {
     let resets = crate::tree_view::now_millis() + 24 * 3_600_000;
     let used = json!({"context": {"used": 124_000, "size": 200_000},
-        "limits": [{"minutes": 300, "percent": 41, "resets": null}, {"minutes": 10_080, "percent": 20, "resets": resets}],
+        "limits": [
+            {"minutes": 300, "percent": 41, "resets": null},
+            {"minutes": 10_080, "model": "Fable"},
+            {"group": "Gemini models", "minutes": 10_080, "percent": 20, "resets": resets}],
         "models": [], "efforts": [], "effort": null});
     let (_tmp, mut app, mut wire) = talking(with(used));
     assert_eq!(text(&app.render(), "Model"), "opus 62%");
     does(&mut app, SessionAct::Menu(FootMenu::Model));
     let panel = text(&app.render(), "model panel");
-    let said = "CONTEXT This conversation 62% full 5-hour limit 41% Week 20% · resets ";
+    let said = "CONTEXT This conversation 62% full LIMITS 5-hour limit 59% left \
+                Week · Fable not known Gemini models Week 80% left · resets ";
     assert!(panel.starts_with(said), "{panel}");
     // None of it told, there is nothing to open.
     told(&mut app, &mut wire, with(json!({"models": [], "efforts": [], "effort": null})));

@@ -4,7 +4,6 @@
 
 use weft_core::accounts::{OWN, Refused, Who};
 use weft_core::onboarding::{Account, State, View};
-use weft_proto::Event as Out;
 
 use super::{Answer, Session, Viewer, Wake};
 use crate::harness::Harness;
@@ -16,6 +15,12 @@ use crate::onboarding::Says;
 pub(super) struct Looks {
     empty: std::collections::BTreeSet<String>,
     seen: Option<View>,
+}
+
+impl Looks {
+    pub(super) fn seen(&self) -> Option<&View> {
+        self.seen.as_ref()
+    }
 }
 
 /// A login that was to add an account is over: what the app said of it.
@@ -138,6 +143,7 @@ impl Session {
     pub(super) fn setup_told(&mut self, view: serde_json::Value) -> serde_json::Value {
         let Ok(mut seen) = serde_json::from_value::<View>(view.clone()) else { return view };
         seen.last.clone_from(self.accounts.all.last());
+        self.limits.fill(&mut seen);
         let told = serde_json::to_value(&seen).unwrap_or(view);
         self.looks.seen = Some(seen);
         told
@@ -250,9 +256,8 @@ impl Session {
                 });
                 *r = r.clone().over(now.collect());
             }
-            let view = serde_json::to_value(&view).unwrap_or_default();
-            let told = self.setup_told(view);
-            self.clients.broadcast_all(&Out::Setup { view: told });
+            self.looks.seen = Some(view);
+            self.setup_again();
         }
         for at in 0..self.projects.len() {
             let all = &self.accounts.all;
@@ -338,6 +343,9 @@ done
         }
         fn sign_out(&self, h: &Harness) -> bool {
             Machine::default().sign_out(h)
+        }
+        fn limits(&self, _: &Harness, _: &Path) -> Option<Vec<weft_core::limits::Limit>> {
+            None
         }
         fn offers(&self, _: &Harness, _: &Path, _: &Path) -> Option<weft_core::models::Offers> {
             None

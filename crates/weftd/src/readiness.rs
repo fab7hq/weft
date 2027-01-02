@@ -100,6 +100,7 @@ mod tests {
             }),
             resume: argv(&["resume"]),
             sign_in: None,
+            limits: None,
             steps: Default::default(),
             unset_env: Vec::new(),
             manifest: None,

@@ -86,8 +86,8 @@ impl Call {
             | Call::CloseProject
             | Call::StopProject
             | Call::Prepare
-            | Call::StartSession { .. }
-            | Call::Session { .. } => true,
+            | Call::StartSession { .. } => true,
+            Call::Session { verb, .. } => !matches!(verb, SessionVerb::Limits),
             Call::Setup { act, .. } => act != "look",
             Call::Voice(act) => matches!(act, VoiceAct::Add(_) | VoiceAct::Remove(_)),
             Call::Weave { verb, .. } => {

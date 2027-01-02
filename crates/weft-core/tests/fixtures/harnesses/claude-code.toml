@@ -39,6 +39,14 @@ plan_mode = "plan"
 plan_ready = "ExitPlanMode"   # its request for this one is the person's yes to a plan
 plan = { text = "plan", about = ["planFilePath"] }   # where that request has the plan, and what in it allows nothing
 
+[limits]   # where its answer about the person's plan has each limit: asked in its protocol, no model called
+each = ["/rate_limits/limits"]
+span = "/group"
+spans = { session = 300, weekly = 10080 }
+model = "/scope/model/display_name"   # a week of one model alone
+used = "/percent"
+resets = "/resets_at"
+
 [steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
 commands = { plan = "/plan", implement = "/goal", review = "/code-review" }
 adds = { implement = "Planning is over: change what the work needs." }   # a rule its command needs: a turn that /goal starts is not told that plan mode ended

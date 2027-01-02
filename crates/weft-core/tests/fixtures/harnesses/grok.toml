@@ -59,6 +59,15 @@ thinking = { when = { "params.update.sessionUpdate" = "agent_thought_chunk" }, t
 steps = { when = { "params.update.sessionUpdate" = "tool_call" }, tool = "/params/update/_meta/x.ai~1tool/name", input = "params.update.rawInput", call = "params.update.toolCallId" }
 outcomes = { when = { "params.update.sessionUpdate" = ["tool_call", "tool_call_update"], "params.update.status" = ["completed", "failed"] }, call = "params.update.toolCallId", failed = { "params.update.status" = "failed" }, exit = { text = "params.update.rawOutput.exit_code", code = [""] } }
 
+[limits]   # what is left of the person's plan, in the JSON it prints; its protocol does not say it. No model is called, and it takes up to 20 s
+command = ["usage", "--json"]
+each = [""]   # one limit: the answer itself
+span = "/period"   # null on the free plan
+spans = { weekly = 10080, monthly = 43200 }
+plan = "/plan"
+used = "/usedPercent"   # null for an API key or a team's account
+resets = "/resetsAt"
+
 [steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
 commands = { plan = "/plan", implement = "/goal", review = "/code-review" }
 

@@ -1,0 +1,79 @@
+{
+ "subscription_type": "max",
+ "rate_limits_available": true,
+ "rate_limits": {
+  "five_hour": {
+   "utilization": 5,
+   "utilization_precise": 4.1,
+   "resets_at": "2027-01-02T08:50:00+00:00",
+   "limit_dollars": null,
+   "used_dollars": null,
+   "remaining_dollars": null,
+   "locked_reason": null
+  },
+  "seven_day": {
+   "utilization": 2,
+   "utilization_precise": 1.9,
+   "resets_at": "2027-01-08T13:00:00+00:00",
+   "limit_dollars": null,
+   "used_dollars": null,
+   "remaining_dollars": null,
+   "locked_reason": null
+  },
+  "seven_day_opus": null,
+  "extra_usage": {
+   "is_enabled": false,
+   "monthly_limit": null,
+   "used_credits": null,
+   "utilization": null,
+   "currency": null,
+   "decimal_places": null,
+   "disabled_reason": null,
+   "user_disabled": false,
+   "spend_limit_reached": false,
+   "credits_can_pay": "no",
+   "credits_ever_enabled": false,
+   "daily": null,
+   "weekly": null
+  },
+  "limits": [
+   {
+    "kind": "session",
+    "group": "session",
+    "percent": 5,
+    "severity": "normal",
+    "resets_at": "2027-01-02T08:50:00+00:00",
+    "scope": null,
+    "is_active": true,
+    "percent_precise": 4.1
+   },
+   {
+    "kind": "weekly_all",
+    "group": "weekly",
+    "percent": 2,
+    "severity": "normal",
+    "resets_at": "2027-01-08T13:00:00+00:00",
+    "scope": null,
+    "is_active": false,
+    "percent_precise": 1.9
+   },
+   {
+    "kind": "weekly_scoped",
+    "group": "weekly",
+    "percent": 0,
+    "severity": "normal",
+    "resets_at": "2027-01-08T13:00:00+00:00",
+    "scope": {
+     "model": {
+      "id": null,
+      "display_name": "Fable"
+     },
+     "surface": null
+    },
+    "is_active": false,
+    "percent_precise": 0,
+    "scope_key": "fable"
+   }
+  ]
+ }
+}

@@ -92,6 +92,7 @@ impl Session {
         };
         (agent.picks, agent.judge) = (picks, judge);
         agent.named = self.accounts.all.shown(harness, &account);
+        agent.limits = self.limits.of(harness, &account);
         agent.account = account;
         // One gone on with runs on what it ran on, which only it can say.
         let known = |o: &&Offers| !agent.begun && !o.model.is_empty();

@@ -309,6 +309,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     let pending = SetupView {
         weft: "0.8.0".into(),
@@ -414,6 +415,7 @@ fn a_program_found_is_checked_on_its_row() {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
     app.store.clients[0].setup = Some(view(SetupState::NotFound));

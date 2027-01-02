@@ -16,6 +16,7 @@ use super::*;
 const APP: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$WEFT_PANE_TOKEN" > token
+if [ "$1" = usage ]; then echo asked >> usages; exec cat usage; fi
 own() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
 if [ "$1" != headless ]; then
   # A helper of its own, there before it says that it runs.
@@ -156,6 +157,7 @@ impl Bench {
         table["args"] = json!([dir.path().join("app.sh")]);
         table["headless"]["command"] = json!(["headless"]);
         table["headless"].as_object_mut().unwrap().remove("replay");
+        table.as_object_mut().unwrap().remove("limits");
         table["conversation"] = weft_core::harness::fixture::record();
         let mut h = Harness::of("app", &table).unwrap();
         change(&mut h);
@@ -2414,4 +2416,54 @@ fn closing_a_login_ends_it_and_a_phone_opens_none() {
     }
     b.hello("weft-remote");
     assert_eq!(b.call(setup("sign_in")), Err("not_here".into()));
+}
+
+/// What an app says is left of its plan reaches the agents and the apps' view
+/// of each client: as it starts, and after each turn. One that cannot tell
+/// takes nothing back.
+#[test]
+fn what_is_left_of_the_plan_is_asked_as_an_agent_starts_and_after_its_turns() {
+    let limits = Harness::of("grok", &file("grok")).unwrap().limits;
+    let mut b = Bench::made(true, |h| h.limits.clone_from(&limits));
+    let says = |b: &Bench, used: Option<u8>| {
+        let said = json!({"status": "ok", "plan": "Free", "period": null, "usedPercent": used});
+        let said = used.map_or("not now".into(), |_| said.to_string());
+        std::fs::write(b.dir.path().join("usage"), said).unwrap();
+    };
+    let asked = |b: &Bench, times: usize| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while b.file("usages").lines().count() < times {
+            assert!(Instant::now() < until, "asked {:?}", b.file("usages"));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let is = |b: &mut Bench, used: u8| {
+        while b.state["limits"][0]["percent"] != json!(used) {
+            b.next();
+        }
+    };
+    says(&b, Some(40));
+    b.start(None);
+    is(&mut b, 40);
+    assert_eq!(b.state["limits"], json!([{"plan": "Free", "percent": 40}]));
+    let before = b.file("usages").lines().count();
+
+    says(&b, Some(61));
+    b.say("hello");
+    is(&mut b, 61);
+    // Said just now, a look asks nothing.
+    b.verb(SessionVerb::Limits).unwrap();
+    says(&b, None);
+    b.say("again");
+    asked(&b, before + 2);
+    b.until("headless", Some(false));
+    assert_eq!(b.state["limits"][0]["percent"], 61);
+    assert_eq!(b.file("usages").lines().count(), before + 2);
+
+    // An agent that starts later knows them from its start.
+    let pane = b.start(None);
+    let opened = b.open();
+    let all = opened["sessions"].as_array().unwrap();
+    let second = all.iter().find(|s| s["pane"] == pane).unwrap();
+    assert_eq!(second["limits"][0]["percent"], 61);
 }

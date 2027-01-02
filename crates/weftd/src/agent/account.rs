@@ -3,6 +3,7 @@
 //! or kept.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use crate::harness::Harness;
 use crate::pane::Pane;
 
 /// How long a harness has to say it.
-const WITHIN: Duration = Duration::from_secs(30);
+const WITHIN: Duration = Duration::from_secs(60);
 
 /// Whether someone is signed in, none when it does not say; and who, when it
 /// says that.
@@ -26,7 +27,7 @@ pub fn signed_in(h: &Harness) -> (Option<bool>, Option<Who>) {
     let who = says.filter(|_| is != Some(false)).and_then(|says| {
         let said = match says.command.is_empty() {
             true => answer?,
-            false => printed(h, &says.command)?,
+            false => printed(h, &says.command, None)?,
         };
         Some(says.read(&said))
     });
@@ -47,13 +48,16 @@ pub fn sign_out(h: &Harness) -> bool {
     done
 }
 
-/// The JSON that one of its commands prints.
-fn printed(h: &Harness, words: &[String]) -> Option<Value> {
-    let asked = command(h, words.iter()).stdout(Stdio::piped()).spawn().ok()?;
+/// The JSON that one of its commands prints, run in `folder` where it is not
+/// to see the person's.
+pub(super) fn printed(h: &Harness, words: &[String], folder: Option<&Path>) -> Option<Value> {
+    let mut command = command(h, words.iter());
+    folder.map(|folder| command.current_dir(folder));
+    let asked = command.stdout(Stdio::piped()).spawn().ok()?;
     let late = end_late(asked.id());
     let said = asked.wait_with_output().ok()?;
     drop(late);
-    serde_json::from_slice(&said.stdout).ok()
+    said.status.success().then(|| serde_json::from_slice(&said.stdout).ok())?
 }
 
 /// Whether someone is signed in, and its protocol's answer about the account.
@@ -75,7 +79,7 @@ fn account(h: &Harness) -> (Option<bool>, Option<Value>) {
         Speaks::Acp if how.signed_in.is_none() => return none,
         Speaks::Acp => (acp::asks_account(), how.signed_in.as_ref()),
     };
-    let Some(answer) = last_answer(h, &how.command, &asks) else { return none };
+    let Some(answer) = last_answer(h, &how.command, &asks, None) else { return none };
     let is = match says {
         Some(at) => answer.pointer(at).is_some_and(|who| !who.is_null()),
         None => !app_server::signed_out(&answer),
@@ -112,17 +116,27 @@ pub(super) fn command<'a>(h: &Harness, args: impl Iterator<Item = &'a String>) -
 
 /// The answer to the last of `asks`, each sent once the one before it was
 /// answered.
-fn last_answer(h: &Harness, args: &[String], asks: &[Value]) -> Option<Value> {
+pub(super) fn last_answer(
+    h: &Harness,
+    args: &[String],
+    asks: &[Value],
+    folder: Option<&Path>,
+) -> Option<Value> {
     let mut command = command(h, args.iter());
+    folder.map(|folder| command.current_dir(folder));
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
     let late = end_late(child.id());
     let mut to = child.stdin.take()?;
     let mut from = BufReader::new(child.stdout.take()?).lines();
     let mut ask = |message: &Value| {
         writeln!(to, "{message}").ok()?;
-        let id = message.get("id")?;
+        let id = message.get("id").or_else(|| message.get("request_id"))?;
         loop {
             let said: Value = serde_json::from_str(&from.next()?.ok()?).unwrap_or_default();
+            let controlled = &said["response"];
+            if said["type"] == "control_response" && controlled["request_id"] == *id {
+                return controlled.get("response").cloned();
+            }
             if said["id"] == *id && said.get("method").is_none() {
                 return said.get("result").cloned();
             }

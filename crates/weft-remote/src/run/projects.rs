@@ -50,6 +50,17 @@ impl Remote {
         if taken(&longer) { path.display().to_string() } else { longer }
     }
 
+    /// How the agent apps stand now. What one says of itself can come long
+    /// after a device read Settings: each is told what moved.
+    fn apps_stand(&mut self, view: Value) {
+        let before = self.supported();
+        self.control_setup = view;
+        let apps = self.supported();
+        if apps != before {
+            self.to_devices(&json!({"type": "apps", "apps": apps}));
+        }
+    }
+
     /// Whether to go on.
     pub(super) fn daemon(&mut self, heard: Heard) -> bool {
         match heard {
@@ -76,7 +87,7 @@ impl Remote {
                 self.tell_agents();
             }
             Heard::Event(CONTROL, Event::RemoteAct { act }) => return self.act(&act),
-            Heard::Event(CONTROL, Event::Setup { view }) => self.control_setup = view,
+            Heard::Event(CONTROL, Event::Setup { view }) => self.apps_stand(view),
             // Every link is told of the machine's settings; its own tells
             // the devices, once.
             Heard::Event(CONTROL, Event::Config { config }) => {

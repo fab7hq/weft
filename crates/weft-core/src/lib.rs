@@ -28,6 +28,7 @@ pub mod harness;
 pub mod headless;
 pub mod inject;
 pub mod ledger;
+pub mod limits;
 pub mod listen;
 pub mod machine;
 pub mod markdown;

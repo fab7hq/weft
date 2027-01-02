@@ -208,6 +208,7 @@ impl WeftDesktopApp {
             speech: self.speech_shown(),
             no_mic: self.speech.no,
             width: self.panes_width(),
+            above: self.above_field(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
             making: self.making_panes().contains_key(&(tab.project.clone(), tab.pane)),
@@ -264,6 +265,9 @@ impl WeftDesktopApp {
         let does = match act {
             SessionAct::Menu(menu) => {
                 self.toggle(Menu::Foot(menu));
+                if menu == crate::action::FootMenu::Model && self.dialogs.menu.is_some() {
+                    self.session_verb(&project, pane, SessionVerb::Limits);
+                }
                 return;
             }
             SessionAct::Speak => return self.speak(&project, pane),

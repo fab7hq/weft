@@ -202,6 +202,15 @@ impl Session {
         self.send(messages);
     }
 
+    /// Ask it what is left of the person's plan; whether its protocol can.
+    /// [`Event::Limits`] is the answer.
+    pub fn asks_limits(&self) -> bool {
+        let messages = self.protocol.lock().expect("protocol").limits();
+        let asked = !messages.is_empty();
+        self.send(messages);
+        asked
+    }
+
     /// Every model with its efforts, once [`Event::Models`] came, where the
     /// harness lists them so.
     pub fn able(&self) -> Option<Vec<Model>> {

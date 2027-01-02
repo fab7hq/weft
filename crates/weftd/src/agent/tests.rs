@@ -606,25 +606,33 @@ fn how_full_the_conversation_is_is_told_with_what_it_can_hold() {
     assert_eq!(shorter, [Event::Context(None)]);
 }
 
-/// Recorded on accounts with a plan; the lab's own have none.
+/// What is left of a plan is asked for, never read from what an app says by
+/// itself, which tells some limits and not others.
 #[test]
-fn what_is_used_of_a_plan_is_told_for_the_spans_it_names() {
-    let limits = |harness: &str| {
-        let told = heard(harness, "limits").into_iter().find_map(|e| match e {
-            Event::Limits(limits) => Some(limits),
-            _ => None,
-        });
-        told.expect(harness)
+fn what_is_left_of_a_plan_is_asked_for_and_its_answer_told_as_it_came() {
+    let answer = json!({"any": "shape"});
+    let mut p = speaking("claude-code", PathBuf::new());
+    let asked = &p.limits()[0];
+    assert_eq!(asked["request"], json!({"subtype": "get_usage"}));
+    let said = |subtype: &str, response: &Value| {
+        let of =
+            json!({"subtype": subtype, "request_id": asked["request_id"], "response": response});
+        json!({"type": "control_response", "response": of})
     };
-    let week = 7 * 24 * 60;
-    let limit = |minutes, percent, resets| Limit { minutes, percent, resets: Some(resets) };
-    assert_eq!(
-        limits("claude-code"),
-        [limit(300, 32, 1_788_784_800_000), limit(week, 34, 1_788_984_000_000)]
-    );
-    assert_eq!(limits("codex"), [limit(week, 32, 1_789_437_637_000)]);
-    let none = |e: &Event| matches!(e, Event::Limits(_));
-    assert!(!heard_prompted("codex", "list").iter().any(none));
+    assert_eq!(p.hear(&said("success", &answer)).events, [Event::Limits(answer.clone())]);
+    assert_eq!(p.hear(&said("error", &Value::Null)).events, [], "nothing of the person's");
+
+    let mut p = speaking("codex", PathBuf::new());
+    let asked = &p.limits()[0];
+    assert_eq!(asked["method"], "account/rateLimits/read");
+    let said = json!({"id": asked["id"], "result": answer});
+    assert_eq!(p.hear(&said).events, [Event::Limits(answer)]);
+    let no = json!({"id": asked["id"], "error": {"code": -32600, "message": "no plan"}});
+    assert_eq!(p.hear(&no).events, []);
+
+    for harness in ["antigravity", "grok"] {
+        assert!(speaking(harness, PathBuf::new()).limits().is_empty(), "{harness}");
+    }
 }
 
 #[test]

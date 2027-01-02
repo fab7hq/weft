@@ -6,9 +6,9 @@ use serde_json::{Map, Value, json};
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, Context, End, Event, Heard, How, Is, Kind, Limit, Listed, Models, Named, Pick,
-    Picture, Print, Protocol, Running, Start, What, able, cannot_show, client, command_done,
-    levels, list, named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, Context, End, Event, Heard, How, Is, Kind, Listed, Models, Named, Pick, Picture,
+    Print, Protocol, Running, Start, What, able, cannot_show, client, command_done, levels, list,
+    named, not_shown, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -31,7 +31,6 @@ pub(super) struct AppServer {
     children: HashMap<String, String>,
     /// What each subagent was started for, by its thread.
     tasks: HashMap<String, String>,
-    limits: Vec<Limit>,
     /// The models the harness listed, then what the thread runs on.
     models: Value,
     runs: (String, Option<String>),
@@ -70,6 +69,7 @@ const ACCOUNT: &str = "account";
 /// The person's own settings, for what a thread would start on.
 const CONFIG: &str = "config";
 const HOOKS: &str = "hooks";
+const LIMITS: &str = "limits";
 /// With the thread it is asked of after it: the commands that thread's turns
 /// left running.
 const LEFT: &str = "left ";
@@ -87,7 +87,6 @@ impl AppServer {
             commands: Vec::new(),
             children: HashMap::new(),
             tasks: HashMap::new(),
-            limits: Vec::new(),
             models: Value::Null,
             runs: Default::default(),
             prompts: HashMap::new(),
@@ -130,6 +129,10 @@ impl AppServer {
     }
 
     fn answered(&mut self, message: &Value) -> Heard {
+        if message["id"] == LIMITS {
+            // Without a plan it says no, which refuses nothing of the person's.
+            return message.get("result").cloned().map(Event::Limits).into();
+        }
         let refused = message.get("error").map(|e| text(&e["message"]));
         let prompt = message["id"].as_u64().and_then(|call| self.prompts.remove(&call));
         if let Some(Prompt { id, turn, command }) = prompt
@@ -308,20 +311,6 @@ impl AppServer {
         }
     }
 
-    /// Each of the two spans it tells of. One left out is as it was.
-    fn limited(&mut self, said: &Value) -> Option<Event> {
-        for span in [&said["primary"], &said["secondary"]] {
-            let minutes = span["windowDurationMins"].as_u64().and_then(|m| u32::try_from(m).ok());
-            let Some((minutes, used)) = minutes.zip(span["usedPercent"].as_f64()) else { continue };
-            let percent = used.round().clamp(0.0, 100.0) as u8;
-            let resets = span["resetsAt"].as_i64().map(|s| s * 1000);
-            self.limits.retain(|l| l.minutes != minutes);
-            self.limits.push(Limit { minutes, percent, resets });
-        }
-        self.limits.sort_by_key(|l| l.minutes);
-        (!self.limits.is_empty()).then(|| Event::Limits(self.limits.clone()))
-    }
-
     fn asks(&self, message: &Value) -> Heard {
         let params = &message["params"];
         let what = match message["method"].as_str().unwrap_or_default() {
@@ -391,7 +380,6 @@ impl AppServer {
                 printed.drain(..from);
                 None
             }
-            "account/rateLimits/updated" => self.limited(&params["rateLimits"]),
             // Told of a turn that is over, as a subagent's end is: nothing
             // starts with it.
             "item/started"
@@ -456,6 +444,18 @@ pub(super) fn asks_account() -> Vec<Value> {
         json!({"method": "initialized", "params": {}}),
         json!({"id": 2, "method": "account/read", "params": {"refreshToken": false}}),
     ]
+}
+
+/// What is left of the person's plan.
+fn reads_limits(id: Value) -> Value {
+    json!({"id": id, "method": "account/rateLimits/read", "params": null})
+}
+
+pub(super) fn asks_limits() -> Vec<Value> {
+    let mut asks = asks_account();
+    asks.pop();
+    asks.push(reads_limits(json!(2)));
+    asks
 }
 
 /// With a provider of the person's own, no account is needed.
@@ -544,6 +544,10 @@ fn efforts(model: &Value) -> Vec<Named> {
 impl Protocol for AppServer {
     fn able(&self) -> Option<Vec<Model>> {
         Some(able(&self.models, "model", efforts))
+    }
+
+    fn limits(&mut self) -> Vec<Value> {
+        vec![reads_limits(json!(LIMITS))]
     }
 
     fn open(&mut self) -> Vec<Value> {

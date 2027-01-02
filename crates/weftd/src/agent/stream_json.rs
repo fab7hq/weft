@@ -10,9 +10,9 @@ use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, Context, End, Event, Heard, How, Is, Kind, Limit, Listed, Mode, Models, Named,
-    Pick, Picture, Print, Protocol, Running, Start, What, able, cannot_show, command_done, levels,
-    list, named, picked, questions, text, to_plan,
+    Answer, Ask, Context, End, Event, Heard, How, Is, Kind, Listed, Mode, Models, Named, Pick,
+    Picture, Print, Protocol, Running, Start, What, able, cannot_show, command_done, levels, list,
+    named, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -62,6 +62,14 @@ const SETTINGS: &str = "settings";
 fn settings() -> Value {
     let request = json!({"subtype": "get_settings"});
     json!({"type": "control_request", "request_id": SETTINGS, "request": request})
+}
+
+const LIMITS: &str = "limits";
+
+/// Asks what is left of the person's plan. No model is called.
+pub(super) fn asks_limits() -> Value {
+    let request = json!({"subtype": "get_usage"});
+    json!({"type": "control_request", "request_id": LIMITS, "request": request})
 }
 
 /// Whether two names are of one model: one may say its context's size after
@@ -258,6 +266,11 @@ impl StreamJson {
 
     fn controlled(&mut self, response: &Value) -> Heard {
         let command = self.command.take_if(|(call, _)| *call == response["request_id"]);
+        if response["request_id"] == LIMITS {
+            // One that does not tell it has refused nothing of the person's.
+            let told = (response["subtype"] == "success").then(|| response["response"].clone());
+            return told.map(Event::Limits).into();
+        }
         let refused = (response["subtype"] == "error").then(|| text(&response["error"]));
         if let Some((_, prompt)) = command {
             let events = command_done(prompt, refused, self.prompts.is_empty());
@@ -390,21 +403,6 @@ impl StreamJson {
     }
 }
 
-/// What is used of the person's plan. A span it names otherwise is not told.
-fn limits(info: &Value) -> Option<Event> {
-    let spans = [("five_hour", 5 * 60), ("seven_day", 7 * 24 * 60)];
-    let of = |(name, minutes): &(&str, u32)| {
-        let span = &info["unifiedWindows"][name];
-        Some(Limit {
-            minutes: *minutes,
-            percent: (span["utilization"].as_f64()? * 100.0).round().clamp(0.0, 100.0) as u8,
-            resets: span["resetsAt"].as_i64().map(|s| s * 1000),
-        })
-    };
-    let limits: Vec<_> = spans.iter().filter_map(of).collect();
-    (!limits.is_empty()).then_some(Event::Limits(limits))
-}
-
 /// The efforts of an entry of its list of models.
 fn efforts(model: &Value) -> Vec<Named> {
     levels(list(&model["supportedEffortLevels"]).iter())
@@ -413,6 +411,10 @@ fn efforts(model: &Value) -> Vec<Named> {
 impl Protocol for StreamJson {
     fn able(&self) -> Option<Vec<Model>> {
         Some(able(&self.models, "value", efforts))
+    }
+
+    fn limits(&mut self) -> Vec<Value> {
+        vec![asks_limits()]
     }
 
     fn open(&mut self) -> Vec<Value> {
@@ -454,7 +456,6 @@ impl Protocol for StreamJson {
             "command_lifecycle" if message["wakeup_source"] == "schedule_wakeup" => {
                 events.extend(self.schedule_came());
             }
-            "rate_limit_event" => events.extend(limits(&message["rate_limit_info"])),
             // Our own prompt, said back.
             "user" if message["isReplay"] == true => {}
             "user" | "assistant" => {

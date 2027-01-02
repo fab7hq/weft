@@ -74,7 +74,7 @@ pub(super) struct Agent {
     pub children: HashMap<String, Told>,
     list: Vec<agent::Listed>,
     context: Option<agent::Context>,
-    limits: Vec<agent::Limit>,
+    pub limits: Vec<weft_core::limits::Limit>,
     /// The harness has worked in this folder, whatever its record says.
     works: bool,
     asks: Vec<(u64, Ask)>,
@@ -290,8 +290,11 @@ impl Session {
     fn agent_said(&mut self, at: usize, pane: u32, event: Event) {
         let turbo = self.projects[at].known.turbo;
         self.own_did(at, pane, &event);
-        if let Event::Models(on) = &event {
-            self.models_said(at, pane, on);
+        match &event {
+            Event::Models(on) => self.models_said(at, pane, on),
+            Event::Limits(answer) => return self.agents_limits(at, pane, answer),
+            Event::SignedOut => self.forget_limits(at, pane),
+            _ => {}
         }
         let Some(a) = self.agent(at, pane) else { return };
         let (before, queue) = (a.state(), a.queue.clone());
@@ -340,6 +343,9 @@ impl Session {
             let _ = self.keep_and_tell(at, pane);
         } else if changed {
             self.tell_agent(at, pane);
+        }
+        if ready || ended {
+            self.ask_agents_limits(at, pane);
         }
         // What came while a no ended the turn goes now.
         if ready || ended || freed {
@@ -503,6 +509,7 @@ impl Session {
             SessionVerb::Cancel => return self.cancel_turn(at, pane),
             SessionVerb::Stop { id } => return self.stop_one(at, pane, &id),
             SessionVerb::Pick { model, effort } => return self.pick(at, pane, model, effort),
+            SessionVerb::Limits => self.look_at_limits(at, pane),
         }
         Answer::nothing()
     }

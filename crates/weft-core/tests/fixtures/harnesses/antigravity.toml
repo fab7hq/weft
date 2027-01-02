@@ -29,6 +29,18 @@ list = { tool = "update_steps", steps = "steps", text = "title" }
 own_model = { file = "settings.json", key = "model" }   # it starts on a default of its own
 lists = { command = ["models"], efforts = ["none", "low", "medium", "high", "xhigh", "max"] }   # prints its models, each at each effort
 
+[limits]   # what is left of the person's plan, in the JSON it prints; its protocol does not say it. No model is called, and an API key has none
+command = ["usage", "--json"]
+groups = ["/command/data/groups"]   # the models that share a limit
+group = "/name"
+each = ["/buckets"]
+span = "/window"
+spans = { "5h" = 300, weekly = 10080 }
+left = "/remaining_fraction"   # left out when it does not know
+whole = 1
+count = "/remaining_amount"   # some are counted, not measured
+resets = "/reset_time"   # left out while nothing is used
+
 [steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
 commands = { brainstorm = "/grill-me", plan = "/plan", implement = "/goal" }
 

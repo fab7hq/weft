@@ -230,6 +230,7 @@ fn setup_row(name: &str, title: &str, state: SetupState) -> SetupRow {
         state,
         version: None,
         accounts: None,
+        limits: Vec::new(),
     }
 }
 

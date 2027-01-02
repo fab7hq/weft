@@ -80,6 +80,9 @@ pub enum SessionVerb {
     Stop { id: String },
     /// Change its model or its effort, by the app's own id.
     Pick { model: Option<String>, effort: Option<String> },
+    /// The person looks at what is left of their plan: the app is asked again,
+    /// unless it said so just now.
+    Limits,
     /// Open the app's own terminal on the session, in place of it, drawn on
     /// the light sheet when `light`.
     Terminal { rows: u16, cols: u16, light: bool },
@@ -118,6 +121,7 @@ impl SessionVerb {
             SessionVerb::Terminal { rows, cols, light } => {
                 json!({"verb": "terminal", "rows": rows, "cols": cols, "light": light})
             }
+            SessionVerb::Limits => json!({"verb": "limits"}),
             SessionVerb::Back => json!({"verb": "back"}),
             SessionVerb::Resume => json!({"verb": "resume"}),
             SessionVerb::End => json!({"verb": "end"}),
@@ -150,6 +154,7 @@ impl SessionVerb {
             "inbox" => SessionVerb::Inbox { id: s("id")?, act: s("act")? },
             "cancel" => SessionVerb::Cancel,
             "stop" => SessionVerb::Stop { id: s("id")? },
+            "limits" => SessionVerb::Limits,
             "pick" => SessionVerb::Pick { model: s("model"), effort: s("effort") },
             "terminal" => SessionVerb::Terminal {
                 rows: n("rows")? as u16,
