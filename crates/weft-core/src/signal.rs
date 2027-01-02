@@ -53,6 +53,14 @@ pub struct Signal {
     /// Where the lead's hooks say a native agent's spawn and its end.
     #[serde(default)]
     pub native: Option<NativePaths>,
+    /// The payload path of the id of the call a tool's hook is of, as the
+    /// harness names it with no terminal.
+    #[serde(default)]
+    pub call: Option<String>,
+    /// The payload path that says, as a turn ends, whether nothing it started
+    /// goes on that will wake it.
+    #[serde(default)]
+    pub idle: Option<String>,
     pub on: Vec<Row>,
 }
 
@@ -363,6 +371,12 @@ pub struct Sent {
     /// or a text that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<String>,
+    /// The id of the call that started the sub-agent, on its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// On a sub-agent's end: false when it goes on by itself later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<bool>,
     /// This hook says the sub-agent `child`, of `agent`, started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub started: bool,
@@ -396,6 +410,18 @@ pub struct Sent {
     /// can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_going: Option<bool>,
+}
+
+impl Sent {
+    /// Whether the prompt this hook gave holds these words whole, their
+    /// command aside: an app may report a command's words without it, and
+    /// wrap a long paste in marks of its own.
+    pub fn holds(&self, typed: &str) -> bool {
+        let command = crate::inject::leading_command(typed.as_bytes()).unwrap_or_default();
+        let words = typed.trim().strip_prefix(&command).unwrap_or(typed).trim();
+        let said = self.prompt.iter().chain(self.also.iter().map(|r| &r.text));
+        said.into_iter().any(|p| p.contains(words))
+    }
 }
 
 impl Signal {
@@ -469,6 +495,7 @@ impl Signal {
                 sent.agent = text_at(payload, &native.ended).filter(|a| !a.is_empty());
                 sent.said = text_at(payload, &native.said);
                 sent.child = self.child_id(payload, &sent.session);
+                sent.idle = self.idle.as_ref().and_then(|p| value_at(payload, p)?.as_bool());
             }
             Some("native_said") => {
                 let report = self.native.as_ref()?.report.as_ref()?;
@@ -498,6 +525,7 @@ impl Signal {
             sent.started = true;
             sent.agent = text_at(payload, &start.agent).filter(|a| !a.is_empty());
             sent.child = text_at(payload, &start.child).filter(|c| !c.is_empty());
+            sent.call = self.call.as_ref().and_then(|p| text_at(payload, p));
         } else if child && sent.child.is_none() {
             sent.child = self.child_id(payload, &sent.session);
         }

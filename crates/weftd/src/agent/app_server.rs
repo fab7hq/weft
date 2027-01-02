@@ -27,6 +27,8 @@ pub(super) struct AppServer {
     /// The commands that started and are not done, with their thread: those
     /// its turn leaves are what it left running.
     commands: Vec<Started>,
+    /// The pause its turn is in, until a time it set itself.
+    sleep: Option<String>,
     /// The turn that runs in each subagent's thread.
     children: HashMap<String, String>,
     /// What each subagent was started for, by its thread.
@@ -85,6 +87,7 @@ impl AppServer {
             steps: HashMap::new(),
             changes: HashMap::new(),
             commands: Vec::new(),
+            sleep: None,
             children: HashMap::new(),
             tasks: HashMap::new(),
             models: Value::Null,
@@ -250,6 +253,20 @@ impl AppServer {
             });
         }
         None
+    }
+
+    /// It pauses for a time of its own, or goes on: its time came, or
+    /// something else did.
+    fn slept(&mut self, item: &Value, starts: bool) -> Option<Event> {
+        let id = text(&item["id"]);
+        if !starts {
+            return self.sleep.take_if(|s| *s == id).map(|id| Event::Over(id, None));
+        }
+        let since = item["startedAtMs"].as_i64().unwrap_or_else(now_millis);
+        let at = since + item["durationMs"].as_i64()?;
+        self.sleep = Some(id.clone());
+        let wake = Running::new(id, Kind::Wake, String::new(), since);
+        Some(Event::Began(Running { at: Some(at), ..wake }))
     }
 
     /// A thread's turn is over and commands of it are not done: they are left
@@ -566,7 +583,13 @@ impl Protocol for AppServer {
                 if item["type"] == "commandExecution" {
                     let starts = method == "item/started";
                     heard.events.extend(self.command_told(thread, item, starts));
+                } else if item["type"] == "sleep" && self.child(params).is_none() {
+                    heard.events.extend(self.slept(item, method == "item/started"));
                 } else if method == "turn/completed" {
+                    if self.child(params).is_none() {
+                        let sleep = self.sleep.take().map(|id| Event::Over(id, None));
+                        heard.events.splice(0..0, sleep);
+                    }
                     // Before the end of the turn: nobody may think that all is done.
                     let left = self.leaves(&thread);
                     heard.events.splice(0..0, left.events);

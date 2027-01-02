@@ -24,7 +24,8 @@ no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"
 tools = { run_command = "Shell", view_file = "Read", read_file = "Read", write_file = "Write", write_to_file = "Write", replace_file_content = "Edit", list_dir = "List", ask_question = "Question", invoke_subagent = "Subagent" }   # what a person calls the items it names otherwise
 plan_typed = true   # it takes a typed /plan itself: Weft does not set the mode
-delegates = { tool = "invoke_subagent", name = "Role", task = "Prompt" }   # it says nothing more of a subagent: its turn lasts until the subagent is done
+delegates = { tool = "invoke_subagent", name = "Role", task = "Prompt" }   # it says nothing more of a subagent: its hooks say which one a call started and how it ended
+wakes = { tool = "schedule", name = "Prompt", seconds = "DurationSeconds", cron = "CronExpression", exact = "ExactTiming", stays = "IsDaemon" }   # one that repeats within a day comes at any moment between two of its times, always the same one, unless it is exact
 list = { tool = "update_steps", steps = "steps", text = "title" }
 own_model = { file = "settings.json", key = "model" }   # it starts on a default of its own
 lists = { command = ["models"], efforts = ["none", "low", "medium", "high", "xhigh", "max"] }   # prints its models, each at each effort
@@ -79,8 +80,8 @@ on = ["enabled"]
 # `rootConversationId`, the spawn's PostToolUse `result` names the subagent's,
 # and the subagent's own Stop is its end, its reply in its transcript (agy
 # 1.5.30). Its hooks
-# run from the plugin's own directory and name no cwd: the workspace is the
-# first of `workspacePaths`; there is no session_id.
+# run from the plugin's own directory: the workspace is the first of
+# `workspacePaths`; there is no session_id.
 [signal]
 session = "conversationId"
 # No hook carries the reply: the transcript's newest planner response does. The
@@ -90,6 +91,8 @@ said = { file = "transcriptPath", beside = "transcript_full.jsonl", newest = tru
 workspace = "workspacePaths"
 tool = "toolCall.name"
 root = "rootConversationId"
+call = "toolCall.id"   # the id its protocol gives the same call
+idle = "fullyIdle"     # false when a subagent, a timer or a command will wake it
 # invoke_subagent's args name one subagent (agy 1.5.30). No hook of the
 # subagent's names its agent: its start, by the spawn's result, does.
 # The lead hands a subagent another prompt with send_message (`Recipient` its
@@ -119,6 +122,7 @@ on = [
   { hook = "PostToolUse",   state = "working" },
   { hook = "Stop",          when = { terminationReason = "ERROR" }, state = "turn_ended", outcome = "failed" },
   { hook = "Stop",          state = "turn_ended" },
+  { hook = "Stop",          child = true, when = { terminationReason = "ERROR" }, forward = "native_report", outcome = "failed" },
   { hook = "Stop",          child = true, forward = "native_report" },
 ]
 

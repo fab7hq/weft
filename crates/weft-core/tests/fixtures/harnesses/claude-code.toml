@@ -37,6 +37,7 @@ question = "AskUserQuestion"
 request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
 plan_mode = "plan"
 plan_ready = "ExitPlanMode"   # its request for this one is the person's yes to a plan
+schedules = { hook = "Stop", list = "/session_crons" }   # as a turn ends, each with its next time; asked for over its protocol, with nothing to run
 plan = { text = "plan", about = ["planFilePath"] }   # where that request has the plan, and what in it allows nothing
 
 [limits]   # where its answer about the person's plan has each limit: asked in its protocol, no model called
@@ -98,8 +99,8 @@ on = ["enabled"]
 # <objective>`; the transcript keeps the objective as sent in its newest
 # goal_status line, written again on every turn the goal is set
 # (claude-code 2.1.296).
-# A turn an API error ends sends `StopFailure`, not `Stop`; one the person
-# interrupts sends no classic hook at all. The plugin's hooks module reports
+# A turn an API error ends sends `StopFailure`, not `Stop`; one that is
+# interrupted sends `Interrupt` (claude-code 2.1.335). The plugin's hooks module reports
 # every end of a turn, whatever ended it, as `TurnComplete`, with its `reason`
 # (`answer`, `aborted`, `refusal` or `error`) and its final text as `answer`
 # (claude-code 2.1.314): Weft reads the turn's end there alone. Stop's

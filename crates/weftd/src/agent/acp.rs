@@ -5,9 +5,13 @@ use std::sync::mpsc::Sender;
 
 use serde_json::{Map, Value, json};
 
-use weft_core::headless::{Delegates, Headless};
+use jiff::tz::TimeZone;
+use weft_core::headless::Headless;
 use weft_core::models::Model;
+use weft_core::signal::Sent;
 
+use super::delegated::Delegated;
+use super::wakes::Wakes;
 use super::{
     Answer, Ask, Choice, Context, End, Event, Heard, How, Is, Kind, Listed, Mode, Models, Named,
     Pick, Picture, Print, Protocol, Question, Running, Start, What, client, command_done, list,
@@ -41,9 +45,8 @@ pub(super) struct Acp {
     asking: Option<Asking>,
     /// Its entries of the models, for what each can hold.
     entries: Value,
-    /// The calls that started a subagent in this turn, where nothing else is
-    /// said of one, and the subagent's own id once that is certain.
-    delegated: Vec<(String, Option<String>)>,
+    delegated: Delegated,
+    wakes: Wakes,
     /// The commands left running, and what each printed.
     commands: Vec<(String, String)>,
     /// The commands whose calls are not done, where it says nothing else of
@@ -71,6 +74,7 @@ struct Asking {
 struct Prompt {
     call: u64,
     id: String,
+    text: String,
     arrived: bool,
 }
 
@@ -80,6 +84,8 @@ const SESSION: u64 = 2;
 impl Acp {
     pub(super) fn new(how: Headless, start: Start, own_model: Option<String>) -> Self {
         Acp {
+            delegated: Delegated::new(how.delegates.clone()),
+            wakes: Wakes::new(how.wakes.clone()),
             how,
             start,
             own_model,
@@ -94,7 +100,6 @@ impl Acp {
             past: None,
             asking: None,
             entries: Value::Null,
-            delegated: Vec::new(),
             commands: Vec::new(),
             open: Vec::new(),
             stopped: Vec::new(),
@@ -248,7 +253,12 @@ impl Acp {
             params["_meta"] = json!({"promptId": id});
         }
         let request = self.call("session/prompt", params);
-        self.prompts.push(Prompt { call: self.calls, id: id.into(), arrived: false });
+        self.prompts.push(Prompt {
+            call: self.calls,
+            id: id.into(),
+            text: text.into(),
+            arrived: false,
+        });
         request
     }
 
@@ -296,9 +306,8 @@ impl Acp {
         if !self.prompts.is_empty() && !matches!(end, End::Failed(_)) {
             return Vec::new();
         }
-        // They are done with the turn: how each ended is not said.
-        let delegated = std::mem::take(&mut self.delegated).into_iter();
-        let mut over: Vec<_> = delegated.map(|(call, _)| Event::Over(call, None)).collect();
+        let mut over = self.delegated.turn_over();
+        over.extend(self.wakes.turn_over());
         self.own = false;
         for (command, left) in self.open.iter_mut().filter(|(_, left)| !left) {
             *left = true;
@@ -346,30 +355,16 @@ impl Acp {
         Some(Event::Context(Some(Context { used, size })))
     }
 
-    /// A call that starts a subagent.
-    fn delegates(&mut self, update: &Value) -> Vec<Event> {
-        let how = self.how.delegates.as_ref();
-        let starts = |how: &&Delegates| {
-            update["sessionUpdate"] == "tool_call" && self.tool(update) == how.tool
-        };
-        let Some(how) = how.filter(starts) else { return Vec::new() };
-        let (id, input) = (text(&update["toolCallId"]), &update["rawInput"]);
-        self.delegated.push((id.clone(), None));
-        let asked = Event::task(&id, text(&input[&how.task]));
-        let agent = Running::new(id, Kind::Agent, text(&input[&how.name]), now_millis());
-        vec![Event::Began(agent), asked]
-    }
-
-    /// The call that started a subagent stands for it, once only one can have:
-    /// nothing says which of several did.
-    fn known(&mut self, child: String) -> String {
-        if let Some((call, _)) = self.delegated.iter().find(|(_, c)| c.as_ref() == Some(&child)) {
-            return call.clone();
+    /// The harness took the first prompt these words are of, and not one that
+    /// is the same as another it is on.
+    fn took(&mut self, sent: &Sent) -> Option<Event> {
+        let at = self.prompts.iter().position(|p| !p.arrived && sent.holds(&p.text))?;
+        let (before, from) = self.prompts.split_at_mut(at);
+        if before.iter().any(|p| p.arrived && p.text == from[0].text) {
+            return None;
         }
-        let mut open = self.delegated.iter_mut().filter(|(_, c)| c.is_none());
-        let (Some(one), None) = (open.next(), open.next()) else { return child };
-        one.1 = Some(child);
-        one.0.clone()
+        from[0].arrived = true;
+        Some(Event::Arrived(from[0].id.clone()))
     }
 
     /// What a command left running printed so far.
@@ -378,6 +373,23 @@ impl Acp {
         let of = self.commands.iter_mut().find(|(id, _)| update["toolCallId"] == **id);
         if let Some(((_, printed), said)) = of.zip(update.pointer(at).and_then(Value::as_str)) {
             *printed = said.into();
+        }
+    }
+
+    /// A call that starts a subagent, or sets when the agent wakes.
+    fn calls_of_its_own(&mut self, update: &Value) -> Vec<Event> {
+        let now = now_millis();
+        match (update["sessionUpdate"].as_str(), update["status"].as_str()) {
+            (Some("tool_call"), _) => {
+                let tool = self.tool(update);
+                let mut events = self.delegated.called(&tool, update, now);
+                events.extend(self.wakes.called(&tool, update, now, &TimeZone::system()));
+                events
+            }
+            (Some("tool_call_update"), Some("completed" | "failed")) => {
+                self.wakes.done(&text(&update["toolCallId"]), now)
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -642,7 +654,7 @@ impl Protocol for Acp {
                 let mut heard = self.asks(message);
                 for event in &mut heard.events {
                     if let Event::Asks(Ask { child: Some(child), .. }) = event {
-                        *child = self.known(std::mem::take(child));
+                        *child = self.delegated.known(std::mem::take(child));
                     }
                 }
                 heard
@@ -670,7 +682,7 @@ impl Protocol for Acp {
                         self.prints(&params["update"]);
                         let tool = self.tool(&params["update"]);
                         let own = child.is_none();
-                        let child = child.map(|c| self.known(c));
+                        let child = child.map(|c| self.delegated.known(c));
                         let mut events: Vec<_> =
                             update(&params["update"], tool, child).into_iter().collect();
                         if own {
@@ -685,7 +697,7 @@ impl Protocol for Acp {
                             self.own |= self.prompts.is_empty() && events.iter().any(works);
                             events.extend(self.command(&params["update"]));
                             events.extend(self.listed(&params["update"]));
-                            events.extend(self.delegates(&params["update"]));
+                            events.extend(self.calls_of_its_own(&params["update"]));
                         }
                         Heard { events, send: Vec::new() }
                     }
@@ -755,6 +767,30 @@ impl Protocol for Acp {
     fn rests(&mut self) -> Vec<Event> {
         let over = self.own && self.prompts.is_empty() && self.how.own_turn.is_none();
         if over { self.ended(End::Done) } else { Vec::new() }
+    }
+
+    fn hooked(&mut self, sent: &Sent) -> Vec<Event> {
+        if sent.child.is_some() {
+            return self.delegated.hooked(sent).into_iter().collect();
+        }
+        // Another session of the same app, begun inside this one, is not it.
+        if self.session.as_ref() != Some(&sent.session) {
+            return Vec::new();
+        }
+        match sent.state.as_deref() {
+            Some("turn_ended") => {
+                self.wakes.rest(self.open.is_empty() && !self.delegated.any());
+                Vec::new()
+            }
+            Some("working") => {
+                let prompt = self.prompts.iter().any(|p| !p.arrived);
+                let took = self.took(sent);
+                let mut events = self.wakes.works(prompt, now_millis(), &TimeZone::system());
+                events.extend(took);
+                events
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn printed(&self) -> Vec<(String, Print)> {

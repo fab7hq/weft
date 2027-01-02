@@ -66,10 +66,18 @@ fn settings() -> Value {
 
 const LIMITS: &str = "limits";
 
+/// What its hook that lists the schedules is answered under.
+const SCHEDULES: &str = "schedules";
+
 /// Asks what is left of the person's plan. No model is called.
 pub(super) fn asks_limits() -> Value {
     let request = json!({"subtype": "get_usage"});
     json!({"type": "control_request", "request_id": LIMITS, "request": request})
+}
+
+/// A time in milliseconds. That of a schedule it spreads has a fraction.
+fn time(at: &Value) -> Option<i64> {
+    at.as_f64().map(|at| at as i64)
 }
 
 /// Whether two names are of one model: one may say its context's size after
@@ -158,7 +166,7 @@ impl StreamJson {
             at: Some(at),
             ..Running::new(id, Kind::Wake, name, now_millis())
         };
-        if let Some(at) = result["scheduledFor"].as_i64() {
+        if let Some(at) = time(&result["scheduledFor"]) {
             return Some(match at {
                 0 => Event::Over(WAKE.into(), None),
                 at => Event::Began(set(WAKE.into(), at)),
@@ -166,7 +174,7 @@ impl StreamJson {
         }
         let id = result["id"].as_str()?;
         self.schedules.retain(|s| s.id != id);
-        let Some(at) = result["nextFireAt"].as_i64() else {
+        let Some(at) = time(&result["nextFireAt"]) else {
             return Some(Event::Over(id.into(), None));
         };
         let set = set(id.into(), at);
@@ -178,7 +186,8 @@ impl StreamJson {
     }
 
     /// A schedule began a turn, and the app does not say which: those whose
-    /// time has come. One that repeats is on, its next time not said.
+    /// time has come. One that repeats is on, its next time told as that turn
+    /// ends.
     fn schedule_came(&mut self) -> Vec<Event> {
         let now = now_millis();
         let (come, wait) = std::mem::take(&mut self.schedules)
@@ -203,6 +212,42 @@ impl StreamJson {
             }
         }
         events
+    }
+
+    /// Every schedule it has as a turn ends, each with its next time.
+    fn scheduled(&mut self, crons: &Value) -> Vec<Event> {
+        let Some(crons) = crons.as_array() else { return Vec::new() };
+        let mut events = Vec::new();
+        let mut set = Vec::new();
+        // Its one wake is there too, told of otherwise.
+        for cron in crons.iter().filter(|c| c["loop"] != true) {
+            let id = text(&cron["id"]);
+            let at = time(&cron["next_fire_at"]);
+            let was = self.schedules.iter().find(|s| s.id == id);
+            let new = || Running::new(id.clone(), Kind::Wake, text(&cron["prompt"]), now_millis());
+            let is = Running { at, ..was.cloned().unwrap_or_else(new) };
+            if was != Some(&is) {
+                events.push(Event::Began(is.clone()));
+            }
+            if cron["recurring"] == true {
+                self.repeats.insert(id);
+            }
+            set.push(is);
+        }
+        let gone = self.schedules.iter().filter(|s| !set.iter().any(|now| now.id == s.id));
+        events.extend(gone.map(|s| Event::Over(s.id.clone(), None)));
+        self.schedules = set;
+        events
+    }
+
+    /// The hook that lists the schedules: nothing is said of the turn.
+    fn hooked_here(&mut self, message: &Value) -> Heard {
+        let at = self.how.schedules.as_ref().map(|s| s.list.clone());
+        let all = at.and_then(|at| message["request"]["input"].pointer(&at));
+        let events = all.map(|all| self.scheduled(all)).unwrap_or_default();
+        let id = &message["request_id"];
+        let goes_on = json!({"subtype": "success", "request_id": id, "response": {}});
+        Heard { events, send: vec![json!({"type": "control_response", "response": goes_on})] }
     }
 
     /// A step was added to its own list, or changed.
@@ -418,7 +463,10 @@ impl Protocol for StreamJson {
     }
 
     fn open(&mut self) -> Vec<Value> {
-        vec![self.control(json!({"subtype": "initialize", "hooks": null}))]
+        // Told here each time, with nothing for it to run.
+        let told = self.how.schedules.as_ref();
+        let hooks = told.map(|s| json!({&s.hook: [{"hookCallbackIds": [SCHEDULES]}]}));
+        vec![self.control(json!({"subtype": "initialize", "hooks": hooks}))]
     }
 
     fn hear(&mut self, message: &Value) -> Heard {
@@ -440,6 +488,9 @@ impl Protocol for StreamJson {
                 let answered = self.controlled(&message["response"]);
                 events.extend(answered.events);
                 send.extend(answered.send);
+            }
+            "control_request" if message["request"]["callback_id"] == SCHEDULES => {
+                return self.hooked_here(message);
             }
             "control_request" => {
                 let asked = self.asks(message);

@@ -130,10 +130,20 @@ pub fn zone() -> i64 {
 
 /// Now, as receipts count time.
 pub fn now_millis() -> i64 {
+    #[cfg(test)]
+    if let Some(at) = PLAYED.get() {
+        return at;
+    }
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The time in a recording that a test plays.
+    pub(crate) static PLAYED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

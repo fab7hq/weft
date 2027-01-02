@@ -115,7 +115,9 @@ child = "agent_id"
 # lead's turn alone (`Interrupt`); its subagents go on (codex 0.177.3, HostLab
 # 2026-12-16). A subagent's model calls (PreModelRequest, PostModelRequest)
 # are not registered: such a hook runs in every Codex session, the person's
-# own too. A subagent whose model call fails is its limit: no hook says it.
+# own too. A subagent whose model call fails is said by PostModelRequest
+# alone, so a team does not learn of it; a session of Weft's own does, by its
+# protocol.
 native = { agent = "tool_input.agent_type", prompt = "tool_input.message", hidden = "gAAAAA", ended = "agent_type", said = "last_assistant_message", id = "agent_id", start = { hook = "SubagentStart", agent = "agent_type", child = "agent_id" }, follow = { target = "tool_input.target", prompt = "tool_input.message" }, stop = { target = "tool_input.target" }, reads = ["tool_input.command"] }
 on = [
   { hook = "PreToolUse",  tool = "spawn_agent",        state = "working", forward = "native_spawn" },
@@ -153,7 +155,7 @@ begins = "<send_user_message_question_reply>"
 typed = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "UserMessage" }
 
 # Its server tells every client each session's state, an interrupted turn
-# included, which no hook reports (Codex 0.162). A turn its model's provider
+# included. A turn its model's provider
 # failed ends in systemError, not idle, and no Stop hook runs (Codex 0.167). A session is the server's
 # thread.
 # The socket is a WebSocket; `codex app-server proxy` only relays bytes to it.

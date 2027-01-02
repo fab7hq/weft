@@ -425,8 +425,15 @@ impl Session {
         if let Runs::Headless { process, .. } = &a.runs {
             // It may have ended a turn that its protocol tells no end of.
             let over = own && sent.state.as_deref() == Some("turn_ended");
-            let (run, over) = (a.run, if over { process.rests() } else { Vec::new() });
-            for event in over {
+            let run = a.run;
+            let mut told = Vec::new();
+            if sent.harness == a.harness {
+                told.extend(process.hooked(sent));
+            }
+            if over {
+                told.extend(process.rests());
+            }
+            for event in told {
                 self.agent_did(at, pane, run, Did::Said(Box::new(event)));
             }
             return;

@@ -41,6 +41,10 @@ fn recording(harness: &str, op: &str) -> Vec<Value> {
 
 /// A message without what its sender may choose: how it names itself.
 fn sent(mut v: Value) -> Value {
+    // The recordings are from before Weft asked to be told of a turn's end.
+    if let Some(request) = v.get_mut("request").and_then(Value::as_object_mut) {
+        request.remove("hooks");
+    }
     if let Some(params) = v.get_mut("params").and_then(Value::as_object_mut) {
         params.remove("clientInfo");
         params.remove("clientUserMessageId");
@@ -772,6 +776,156 @@ fn a_command_left_running_ends_as_its_app_says() {
         });
         assert_eq!(last, Some(Some(how)), "{harness} {op}");
     }
+}
+
+/// What happened beside the turn in a recording that has the harness's hooks
+/// and the times: each a line, the times in seconds since it began.
+fn beside(harness: &str, op: &str) -> Vec<String> {
+    let lines = recording(harness, op);
+    let began = lines[0]["at"].as_i64().unwrap();
+    let hooks =
+        weft_core::signal::Signal::of(&weft_core::harness::fixture::file(harness)["signal"]);
+    let mut p = speaking(harness, PathBuf::new());
+    p.open();
+    if lines[0]["v"]["jsonrpc"].is_string() {
+        let id = &lines[0]["v"]["params"]["sessionId"];
+        p.hear(&json!({"id": 1, "result": {}}));
+        p.hear(&json!({"id": SESSION, "result": {"sessionId": id}}));
+    }
+    let (mut told, mut names) = (Vec::new(), std::collections::HashMap::new());
+    for line in lines {
+        crate::turns::PLAYED.set(line["at"].as_i64());
+        let v = &line["v"];
+        let events = match line["way"].as_str().unwrap() {
+            "in" => p.hear(v).events,
+            "hook" => {
+                let hook = line["hook"].as_str().unwrap();
+                let sent = hooks.as_ref().unwrap().sent(harness, hook, v);
+                sent.map(|s| p.hooked(&s)).unwrap_or_default()
+            }
+            _ if v["method"] == "session/cancel" => {
+                p.cancel();
+                continue;
+            }
+            _ => {
+                p.prompt("p1", v["params"]["prompt"][0]["text"].as_str().unwrap(), &[]);
+                continue;
+            }
+        };
+        let after = |at: i64| (at - began) / 1000;
+        told.extend(events.into_iter().filter_map(|e| match e {
+            Event::Began(r) => {
+                names.insert(r.id, r.name.clone());
+                let at = r.at.map_or(String::new(), |at| format!(" at {}", after(at)));
+                Some(format!("{} goes on{at}", r.name))
+            }
+            Event::Over(id, how) => Some(format!("{} is over {how:?}", names[&id])),
+            Event::Woke(id) => Some(format!("{} woke it", names[&id])),
+            Event::Tool { child: Some(c), input, .. } => {
+                Some(format!("{} runs {}", names[&c], input["CommandLine"].as_str().unwrap()))
+            }
+            Event::Arrived(_) => Some("arrived".into()),
+            Event::Ended(how) => Some(format!("ended {how:?}")),
+            _ => None,
+        }));
+    }
+    crate::turns::PLAYED.set(None);
+    told
+}
+
+/// Antigravity says no more of a subagent than the call that started it: its
+/// hooks do.
+#[test]
+fn each_subagent_at_once_is_told_by_what_it_does_and_how_it_ended() {
+    assert_eq!(
+        beside("antigravity", "two"),
+        [
+            "arrived",
+            "First worker goes on",
+            "Second worker goes on",
+            "Second worker runs sleep 3; echo second",
+            "First worker runs sleep 7; echo first",
+            "Second worker is over Some(Failed)",
+            "First worker is over Some(Finished)",
+            "ended Done",
+        ]
+    );
+    let told = beside("antigravity", "kills");
+    let over = told.iter().filter(|t| t.contains("is over")).collect::<Vec<_>>();
+    assert_eq!(over, ["Slow worker is over Some(Stopped)"], "{told:#?}");
+}
+
+/// The prompt is said to have arrived as its turn begins, not as it ends.
+#[test]
+fn a_timer_and_a_schedule_are_told_with_each_time_they_come() {
+    let one = "It is time. CASE:woken-wake";
+    let each = "It is time. CASE:woken-every";
+    let line = |name: &str, rest: &str| format!("{name} {rest}");
+    assert_eq!(
+        beside("antigravity", "timer"),
+        [
+            "arrived".into(),
+            line(one, "goes on at 60"),
+            line(one, "woke it"),
+            line(one, "is over None"),
+            "ended Done".into()
+        ]
+    );
+    let dropped = ["arrived".into(), line(one, "goes on at 50"), line(one, "is over None")];
+    assert_eq!(beside("antigravity", "dropped")[..3], dropped);
+    // Spread within its minute: its time is known once it came.
+    assert_eq!(
+        beside("antigravity", "every"),
+        [
+            "arrived".into(),
+            line(each, "goes on"),
+            line(each, "woke it"),
+            line(each, "goes on at 115"),
+            line(each, "woke it"),
+            line(each, "is over None"),
+            "ended Done".into()
+        ]
+    );
+    let stands = "It is time. CASE:woken-standing";
+    assert_eq!(
+        beside("antigravity", "standing"),
+        [
+            "arrived".into(),
+            line(stands, "goes on at 52"),
+            "ended Done".into(),
+            line(stands, "woke it"),
+            line(stands, "goes on at 112"),
+        ]
+    );
+}
+
+/// Some models are given a pause by Codex, for up to twelve hours in a turn.
+#[test]
+fn a_pause_in_a_turn_is_told_with_its_end_until_it_is_over() {
+    let told = told(&play("codex", "sleeps", Vec::new()));
+    let at = |line: &str| told.iter().position(|t| t == line);
+    let (sleeps, goes_on) = (at("wakes at 1798876229778"), at("wakes no more"));
+    assert!(sleeps.is_some() && sleeps < goes_on && goes_on < at("ended Done"), "{told:#?}");
+
+    let mut p = speaking("codex", PathBuf::new());
+    p.open();
+    p.hear(&json!({"id": 1, "result": {}}));
+    p.hear(&json!({"id": 2, "result": {"thread": {"id": "t"}}}));
+    let item = json!({"type": "sleep", "id": "s", "durationMs": 60_000, "startedAtMs": 1});
+    let params = json!({"threadId": "t", "turnId": "u", "item": item});
+    p.hear(&json!({"method": "item/started", "params": params}));
+    let turn = json!({"threadId": "t", "turn": {"id": "u", "status": "interrupted"}});
+    let over = p.hear(&json!({"method": "turn/completed", "params": turn})).events;
+    assert_eq!(over, [Event::Over("s".into(), None), Event::Ended(End::Cancelled)]);
+}
+
+/// Claude Code says the next time of each schedule as a turn ends.
+#[test]
+fn a_schedule_that_repeats_is_told_with_its_next_time() {
+    let told = beside("claude-code", "every");
+    let times: Vec<_> = told.iter().filter_map(|t| t.split_once(" goes on")).map(|t| t.1).collect();
+    assert_eq!(times.last(), Some(&" at 170"), "{told:#?}");
+    assert_eq!(told.iter().filter(|t| t.ends_with("woke it")).count(), 2, "{told:#?}");
 }
 
 /// A wake that came is told from one that was taken back.

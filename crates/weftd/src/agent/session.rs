@@ -181,6 +181,11 @@ impl Session {
         self.protocol.lock().expect("protocol").rests()
     }
 
+    /// What a hook of its harness tells that the protocol does not.
+    pub fn hooked(&self, sent: &weft_core::signal::Sent) -> Vec<Event> {
+        self.protocol.lock().expect("protocol").hooked(sent)
+    }
+
     /// End the session: its input closes, and the harness is killed if it is
     /// still there after [`GRACE`]. What it started ends with it. Its
     /// conversation stays the harness's, to go on with by its id.

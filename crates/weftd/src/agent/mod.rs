@@ -8,6 +8,7 @@
 mod account;
 mod acp;
 mod app_server;
+mod delegated;
 mod left;
 mod limits;
 mod offers;
@@ -15,6 +16,7 @@ mod past;
 mod session;
 mod stream_json;
 mod terminal;
+mod wakes;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -25,6 +27,7 @@ use weft_core::models::Model;
 pub use weft_core::session::{
     Choice, Context, Doing, Done, How, Is, Kind, Listed, Named, Question, Running,
 };
+use weft_core::signal::Sent;
 
 pub use account::{sign_in, sign_out, signed_in};
 pub use left::end_all;
@@ -290,6 +293,11 @@ pub trait Protocol: Send {
     /// The harness's hook says that no turn runs. What that ends, where the
     /// harness does not say itself that a turn it began is over.
     fn rests(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
+    /// A hook of the harness, this session's or a subagent's: what it tells
+    /// that the protocol does not.
+    fn hooked(&mut self, _sent: &Sent) -> Vec<Event> {
         Vec::new()
     }
     /// What each command left running printed last. It is looked at now and

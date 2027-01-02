@@ -3,15 +3,9 @@
 
 use super::*;
 
-/// Whether the prompt an agent's hook gave holds the words of this send
-/// whole, its command aside: an app may report a command's words without
-/// it, and wrap a long paste in marks of its own.
+/// Whether the prompt an agent's hook gave holds the words of this send whole.
 pub(super) fn received_whole(sent: &weft_core::signal::Sent, typed: &[u8]) -> bool {
-    let typed = String::from_utf8_lossy(typed);
-    let command = weft_core::inject::leading_command(typed.as_bytes()).unwrap_or_default();
-    let words = typed.trim().strip_prefix(&command).unwrap_or(&typed).trim();
-    let said = sent.prompt.iter().chain(sent.also.iter().map(|r| &r.text));
-    said.into_iter().any(|p| p.contains(words))
+    sent.holds(&String::from_utf8_lossy(typed))
 }
 
 impl Session {

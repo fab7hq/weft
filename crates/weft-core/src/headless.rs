@@ -52,6 +52,14 @@ pub struct Headless {
     /// more of one: its turn holds the subagent's work.
     #[serde(default)]
     pub delegates: Option<Delegates>,
+    /// The tool an agent sets a timer or a schedule with, for a harness that
+    /// says nothing more of one than the call.
+    #[serde(default)]
+    pub wakes: Option<Wakes>,
+    /// Its hook that lists every schedule with its next time, for a harness
+    /// that answers a hook over its protocol.
+    #[serde(default)]
+    pub schedules: Option<Schedules>,
     /// The tool it keeps its list of steps with, for a harness that does not
     /// tell the list as its protocol does.
     #[serde(default)]
@@ -256,6 +264,31 @@ pub struct Delegates {
     pub tool: String,
     pub name: String,
     pub task: String,
+}
+
+/// A tool, and where a call of it says what it is for and when it comes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wakes {
+    pub tool: String,
+    pub name: String,
+    /// For one that comes once: after how many seconds.
+    pub seconds: String,
+    /// For one that repeats: cron's five fields.
+    pub cron: String,
+    /// True for one that comes at its very times. Another that repeats within
+    /// a day comes at any moment between two of them, always the same one.
+    #[serde(default)]
+    pub exact: Option<String>,
+    /// True for one that goes on once its turn is over.
+    #[serde(default)]
+    pub stays: Option<String>,
+}
+
+/// A hook, and where its payload has the schedules: a JSON pointer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedules {
+    pub hook: String,
+    pub list: String,
 }
 
 /// A tool whose every call holds the whole list, and where each step of it has

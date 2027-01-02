@@ -17,6 +17,7 @@ pub mod asks_first;
 pub mod board;
 pub mod config;
 pub mod conversation;
+pub mod cron;
 pub mod eval_line;
 pub mod eval_page;
 pub mod eval_stages;
